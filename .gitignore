@@ -36,3 +36,28 @@ git-src
 .cproject
 .ccache
 .vscode*
+
+# local personal-info denylist (never commit)
+.personal-denylist
+
+# docs are local-only, excluded from public sync
+/docs/
+
+# local-only device artefacts (OEM full-flash dumps, SN/MAC/calibration data,
+# serial logs, verification scratch dirs, history-rewrite backups)
+/固件备份/
+/.recovery/
+/tftp-recovery/
+/.build-logs/
+/.checkroot/
+/.fdtcheck/
+/.imgcheck*/
+/.rewrite-backup/
+*.bundle
+
+# every .config variant carries local build options and absolute paths
+/.config*
+
+# python bytecode from local guard runs
+__pycache__/
+*.pyc

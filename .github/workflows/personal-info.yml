@@ -1,0 +1,21 @@
+name: Personal info guard
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse a tracked .personal-denylist
+        run: |
+          if git ls-files --error-unmatch .personal-denylist >/dev/null 2>&1; then
+            echo "::error::.personal-denylist must never be committed"
+            exit 1
+          fi
+
+      - name: Scan the tracked tree for personal information
+        run: python3 scripts/check-personal-info.py --all
