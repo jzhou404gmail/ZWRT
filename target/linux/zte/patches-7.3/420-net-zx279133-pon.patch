@@ -296,7 +296,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#endif /* _UAPI_LINUX_ZTE_PON_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -0,0 +1,7999 @@
+@@ -0,0 +1,8093 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 Native Optical PON Driver (npu-pon.ko, ABI v2.0)
@@ -380,6 +380,10 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	bool is_master;
 +};
 +
++/* Keep the netdev carrier up across short MPCP deregister blips so PPPoE
++ * is not torn down for a ~1 s re-registration. */
++#define PON_CARRIER_HYST_MS	4000
++
 +struct zx279133_pon {
 +	struct zx279133_eth *eth;
 +	struct device *dev;
@@ -412,6 +416,8 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	u32 state_seq;
 +
 +	spinlock_t omci_rx_q_lock;
++	/* see PON_CARRIER_HYST_MS */
++	unsigned long carrier_off_since;
 +	struct zx279133_pon_rx_slot *rx_ring;
 +	u16 rx_head;
 +	u16 rx_tail;
@@ -2543,9 +2549,23 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		      ((get_random_u32() & 0x3ffU) << 16);
 +		writel(val, pon->pon_base + 0x1c006c);
 +	} else {
++		u32 delay;
++
++		/*
++		 * OEM xepm_random_delay_gen() / zte_api_ep_set_random_delay():
++		 *   v     = ((nsec & 0xffff) + random_byte * 2) & 0xff
++		 *   delay = (v % 127) * 100 % 127
++		 *   val   = (val & 0xff00ffff) | (mode << 23) | (delay << 16)
++		 * with mode = 1, so BIT(23) is always set.  The old code put a
++		 * plain 0..255 random byte in [23:16]; half the refreshes left
++		 * BIT(23) clear, the MAC treated the discovery delay as invalid
++		 * and the registration expired every ~55 s (ev=0x10000 ->
++		 * LLID cleared -> re-register, measured on the F7015TV3 line).
++		 */
 +		val = readl(pon->pon_base + 0x180024);
-+		val = (val & ~0x00ff0000U) |
-+		      ((get_random_u32() & 0xffU) << 16);
++		delay = ((get_random_u32() % 127U) * 100U) % 127U;
++		val = (val & 0xff00ffffU) | BIT(23) |
++		      ((delay & 0x7fU) << 16);
 +		writel(val, pon->pon_base + 0x180024);
 +	}
 +	pon->epon_last_rand_jiffies = jiffies;
@@ -2723,6 +2743,18 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +			writel(readl(pon->pon_base + 0x180000) | BIT(1),
 +			       pon->pon_base + 0x180000);
 +			writel(1U, pon->pon_base + 0x200880);
++			/*
++			 * OEM xemac_init() tail: pulse PON+0x50040 BIT(2) *after*
++			 * the LLID0 MAC address and TX/RX enables are programmed.
++			 * The bit self-clears, but the write commits 1.25G MAC
++			 * discovery: the OLT then assigns the LLID and
++			 * EMAC+0x004 BIT(8) latches.  Pulsing it earlier (in
++			 * epon_hw_init, before set_connect writes the MAC) leaves
++			 * reg_state_reg stuck at 0x003c0001 even though REGISTERs
++			 * are received (mpcp_rx_register counts up).
++			 */
++			writel(readl(pon->pon_base + 0x50040) | BIT(2),
++			       pon->pon_base + 0x50040);
 +		} else {
 +			zx279133_pon_epon_usch_quiesce(pon, true);
 +			if (pon->eth && pon->eth->hardware_prepared)
@@ -2976,6 +3008,19 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		       pon->pon_base + 0x140100);
 +		writel(0U, pon->pon_base + 0x2008c0);
 +		writel(1U, pon->pon_base + 0x200888);
++		/*
++		 * OEM xemac_init() tail (zte_xeaspon.ko) that was still missing:
++		 * pulse PON+0x50040 BIT(2).  The bit is self-clearing (reads back
++		 * 0), but the write itself commits the 1.25G MAC discovery: the
++		 * OLT then assigns the LLID, EMAC+0x004 BIT(8) latches, and the
++		 * MPCP state machine leaves EPON_WAIT_LINK.  Measured on F7015TV3
++		 * with the provisoned MAC: without it REGISTERs are received
++		 * (mpcp_rx_register=4) but reg_state_reg stays 0x003c0001 and
++		 * dn_sync=0; with it reg_state_reg=0x003c0101, LLID assigned and
++		 * rxGate counts up.
++		 */
++		writel(readl(pon->pon_base + 0x50040) | BIT(2),
++		       pon->pon_base + 0x50040);
 +		pon->epon_fec_rx_en = true;
 +		pon->epon_fec_tx_en = true;
 +	} else {
@@ -3180,50 +3225,66 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		 * BEFORE writing cfg0 (without BIT(30)) and cfg1 (BIT(28)=0),
 +		 * force topcrm+0x0c BIT(9)/~BIT(8), and pulse +0x70 10ms/10ms.
 +		 */
-+		val = readl(pon->topcrm_base + 0x10);
-+		writel((val & ~GENMASK(5, 4)) | BIT(5), pon->topcrm_base + 0x10);
++		for (attempt = 0; attempt < 3; attempt++) {
++			val = readl(pon->topcrm_base + 0x10);
++			writel((val & ~GENMASK(5, 4)) | BIT(5), pon->topcrm_base + 0x10);
 +
-+		val = readl(pon->topcrm_base + 0xc4);
-+		writel(val | BIT(28), pon->topcrm_base + 0xc4);
-+		writel(cfg0, pon->topcrm_base + 0xc0);
-+		writel(cfg1, pon->topcrm_base + 0xc4);
++			val = readl(pon->topcrm_base + 0xc4);
++			writel(val | BIT(28), pon->topcrm_base + 0xc4);
++			writel(cfg0, pon->topcrm_base + 0xc0);
++			writel(cfg1, pon->topcrm_base + 0xc4);
 +
-+		val = readl(pon->topcrm_base + 0x0c);
-+		writel((val | BIT(9)) & ~BIT(8), pon->topcrm_base + 0x0c);
++			val = readl(pon->topcrm_base + 0x0c);
++			writel((val | BIT(9)) & ~BIT(8), pon->topcrm_base + 0x0c);
 +
-+		val = readl(pon->topcrm_base + 0x70);
-+		writel(val & ~BIT(0), pon->topcrm_base + 0x70);
-+		val = readl(pon->topcrm_base + 0x70);
-+		writel(val & ~BIT(1), pon->topcrm_base + 0x70);
-+		usleep_range(10000, 11000);
-+		val = readl(pon->topcrm_base + 0x70);
-+		writel(val | BIT(0), pon->topcrm_base + 0x70);
-+		val = readl(pon->topcrm_base + 0x70);
-+		writel(val | BIT(1), pon->topcrm_base + 0x70);
-+		usleep_range(10000, 11000);
++			val = readl(pon->topcrm_base + 0x70);
++			writel(val & ~BIT(0), pon->topcrm_base + 0x70);
++			val = readl(pon->topcrm_base + 0x70);
++			writel(val & ~BIT(1), pon->topcrm_base + 0x70);
++			usleep_range(10000, 11000);
++			val = readl(pon->topcrm_base + 0x70);
++			writel(val | BIT(0), pon->topcrm_base + 0x70);
++			val = readl(pon->topcrm_base + 0x70);
++			writel(val | BIT(1), pon->topcrm_base + 0x70);
++			usleep_range(10000, 11000);
 +
-+		for (i = 0; i < 49; i++)
-+			writel(profile[i], pon->pon_serdes_base + i * 4);
++			for (i = 0; i < 49; i++)
++				writel(profile[i], pon->pon_serdes_base + i * 4);
 +
-+		val = readl(pon->pon_serdes_base + 0x90);
-+		writel((val & ~GENMASK(14, 13)) | BIT(14),
-+		       pon->pon_serdes_base + 0x90);
-+		val = readl(pon->pon_serdes_base + 0x40);
-+		writel(val | BIT(15), pon->pon_serdes_base + 0x40);
-+		val = readl(pon->pon_serdes_base + 0x54);
-+		writel(val | BIT(0), pon->pon_serdes_base + 0x54);
++			val = readl(pon->pon_serdes_base + 0x90);
++			writel((val & ~GENMASK(14, 13)) | BIT(14),
++			       pon->pon_serdes_base + 0x90);
++			val = readl(pon->pon_serdes_base + 0x40);
++			writel(val | BIT(15), pon->pon_serdes_base + 0x40);
++			val = readl(pon->pon_serdes_base + 0x54);
++			writel(val | BIT(0), pon->pon_serdes_base + 0x54);
 +
-+		ret = readl_poll_timeout(pon->pon_serdes_base + 0xd0, val,
-+					 val & BIT(0), 2000, 250000);
-+		pon->first_pll_status = val;
-+		pon->serdes_sequence = ret ? "oem-epon-pending" : "oem-epon";
-+		if (ret) {
++			ret = readl_poll_timeout(pon->pon_serdes_base + 0xd0, val,
++						  val & BIT(0), 2000, 250000);
++			if (!attempt)
++				pon->first_pll_status = val;
++			if (!ret)
++				break;
 +			dev_warn(pon->dev,
-+				 "EPON SerDes PLL lock pending (%s, pll=%#x, rx=%#x), continuing EPON MAC init\n",
-+				 pon->serdes_sequence, val,
++				 "EPON SerDes PLL not locked (attempt %u/3, pll=%#x, rx=%#x)\n",
++				 attempt + 1, val,
 +				 readl(pon->pon_serdes_base + 0xe4));
-+			ret = 0;
 +		}
++		if (ret) {
++			/*
++			 * Never program the EPON MAC with the SerDes PLL unlocked:
++			 * those register accesses can stall the AXI bus and wedge
++			 * the SoC until the watchdog resets it.  Keep the PON
++			 * inert and let the next open/apply retry.
++			 */
++			pon->serdes_sequence = "oem-epon-pending";
++			zx279133_pon_set_tx_power(pon, false);
++			dev_err(pon->dev,
++				"EPON SerDes PLL failed to lock, aborting PON init (pll=%#x)\n",
++				readl(pon->pon_serdes_base + 0xd0));
++			return -ETIMEDOUT;
++		}
++		pon->serdes_sequence = "oem-epon";
 +	} else {
 +		keep_profile = !force && mode == ZTE_PON_MODE_XGPON &&
 +			(readl(pon->pon_serdes_base + 0xd0) & BIT(0)) &&
@@ -3515,9 +3576,26 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		return;
 +
 +	data_ready = zx279133_pon_data_carrier_ready(pon);
-+	if (netif_running(pon->ndev) && data_ready)
-+		netif_carrier_on(pon->ndev);
-+	else
++	if (data_ready) {
++		pon->carrier_off_since = 0;
++		if (netif_running(pon->ndev))
++			netif_carrier_on(pon->ndev);
++		return;
++	}
++
++	/*
++	 * Defer carrier-off for PON_CARRIER_HYST_MS so a short MPCP
++	 * deregister/re-register blip does not tear down PPPoE.  A real
++	 * LOS or a persistent deregistration still drops the carrier.
++	 */
++	if (!pon->carrier_off_since)
++		pon->carrier_off_since = jiffies ? jiffies : 1;
++
++	if (time_before(jiffies, pon->carrier_off_since +
++			msecs_to_jiffies(PON_CARRIER_HYST_MS)))
++		return;
++
++	if (netif_running(pon->ndev))
 +		netif_carrier_off(pon->ndev);
 +}
 +
@@ -8059,6 +8137,22 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	pon->state_seq = 1;
 +
 +	pon->pon_mode = ZTE_PON_MODE_XGPON;
++	/*
++	 * Boards may pin the PON mode they are wired for, so probe brings the
++	 * SerDes up directly in the final mode.  Otherwise the driver always
++	 * probes XG-PON and the first zte-ponctl apply has to re-init the
++	 * SerDes at runtime, which is exactly the sequence that can wedge the
++	 * PON block.
++	 */
++	if (dev->of_node) {
++		u32 dt_mode;
++
++		if (!of_property_read_u32(dev->of_node, "zte,pon-mode", &dt_mode) &&
++		    zx279133_pon_valid_mode(dt_mode)) {
++			pon->pon_mode = (u8)dt_mode;
++			dev_info(dev, "initial PON mode %u from DT\n", dt_mode);
++		}
++	}
 +	pon->init_stage = "idle";
 +	pon->serdes_sequence = "none";
 +	pon->pon_onu_state = 1;

@@ -203,6 +203,14 @@
  */
 &pon_port {
 	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
+
+	/*
+	 * This board is deployed on a 10G-EPON line: bring the SerDes up in
+	 * EPON mode straight from probe so zte-pond never has to re-init the
+	 * PON at boot.  Use <7> for XG-PON, or drop the property to keep the
+	 * driver's XG-PON default.
+	 */
+	zte,pon-mode = <1>;
 };
 
 &spifc {

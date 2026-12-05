@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# First boot: align the packaged PON mode with the mode the board DTS pins via
+# "zte,pon-mode".  The driver probes the SerDes in that mode, so the default
+# /etc/config/pon (mode=xgpon) must not make zte-pond re-init the PON on the
+# first boot: that runtime switch is what can wedge the PON block.
+#
+# Boards without the DT property keep the packaged default.
+
+[ -f /etc/config/pon ] || exit 0
+[ -f /proc/device-tree/soc/ethernet@19000000/pon/zte,pon-mode ] || exit 0
+
+# DT cells are big-endian; the property is a single cell.
+set -- $(hexdump -v -n 4 -e '1/1 "%02x "' \
+	/proc/device-tree/soc/ethernet@19000000/pon/zte,pon-mode 2>/dev/null)
+[ $# -eq 4 ] || exit 0
+
+case "$((0x$1$2$3$4))" in
+0) mode=epon ;;
+1) mode=10gepon ;;
+4) mode=10gepon_sym ;;
+6) mode=gpon ;;
+7) mode=xgpon ;;
+8) mode=xgspon ;;
+*) exit 0 ;;
+esac
+
+[ "$(uci -q get pon.main.mode)" = "$mode" ] && exit 0
+uci -q set pon.main.mode="$mode"
+uci -q commit pon
+exit 0
