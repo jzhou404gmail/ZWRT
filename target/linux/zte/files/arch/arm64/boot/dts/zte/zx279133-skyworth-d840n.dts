@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Device Tree for Skyworth SK-D840N (ZX279133 XG-PON / 10G-EPON ONU)
+ *
+ * Facts verified from this unit's full-flash dump (mtd0..mtd14, MAC
+ * 30:07:A3:XX:XX:XX), its U-Boot 2.0.0 environment, and the sibling
+ * SK-D849N CU board support:
+ *  - SoC:      ZXIC ZX279133 (2x Cortex-A53), 512 MiB DDR3
+ *  - Flash:    256 MiB SPI-NAND, 128 KiB eraseblock, 2048+128 OOB
+ *  - Ethernet: 1x 2.5GbE (Realtek RTL8221B-VB-CG C45 @ MDIO1 PHY5)
+ *              3x 1GbE   (internal GE PHY 0xb..0xd @ MDIO0 -> SMAC1..3)
+ *  - Optical:  GN28L95/GN28L97 BOSA on &pon_i2c, txp=gpio2.2, opsd=gpio2.1
+ *  - USB:      dual xHCI (&usb2 @ 0x15008000 and &usb3 @ 0x15010000)
+ *  - Factory:  TAGH0201 "SK-D840N" in the 4 MiB "parameter tags" partition
+ *
+ * OEM partition map (U-Boot mtdparts, 14 partitions, 256 MiB):
+ *   0x0000000 2M   boot            (U-Boot 2.0.0)
+ *   0x0200000 32M  kernel0         -> ubiconcat0
+ *   0x2200000 32M  kernel1         -> our raw FIT kernel slot
+ *   0x4200000 6M   others          (region code / board config, RO)
+ *   0x4800000 4M   parameter tags  (TAGH0201 factory SN/MAC, RO)
+ *   0x4c00000 8M   usercfg         -> ubiconcat1
+ *   0x5400000 4M   middleware      -> ubiconcat1
+ *   0x5800000 4M   wlan            -> ubiconcat1
+ *   0x5c00000 2M   phoneapp0       -> ubiconcat1
+ *   0x5e00000 2M   phoneapp1       -> ubiconcat1
+ *   0x6000000 30M  osgi0           -> ubiconcat1
+ *   0x7e00000 30M  osgi1           -> ubiconcat1
+ *   0x9c00000 96M  plugin_data     -> ubiconcat1
+ *   0xfc00000 4M   awifi           (Wi-Fi calibration, RO, untouched)
+ *
+ * The two reclaimable spans are concatenated into one 208 MiB (0xd000000)
+ * "ubi" MTD with "linux,ubi" so ubi0:rootfs (SquashFS) + ubi0:rootfs_data
+ * (UBIFS overlay) come from the standard sysupgrade-tar, exactly like the
+ * STAR SG350H port:
+ *   ubiconcat0 = kernel0              32 MiB @ 0x00200000
+ *   ubiconcat1 = usercfg..plugin_data 176 MiB @ 0x04c00000
+ * Keeping "others", "parameter tags" and "awifi" out of the concat is what
+ * preserves factory identity and optical calibration across sysupgrade -n.
+ *
+ * Open points that may need per-unit adjustment after the first boot:
+ *  - 2.5G PHY type/address: RTL8221B @ MDIO1 PHY5 is inherited from the
+ *    sibling SK-D849N; this unit's U-Boot carries both phy_gpy211 and
+ *    phy_RTL8226 strings. Check "dmesg | grep -i phy" and
+ *    "mdio-tool / i2cdetect" if LAN1 stays down.
+ *  - LED GPIOs are copied from SK-D849N; a wrong GPIO only affects lamps.
+ *  - The BOSA management bus is left on the template's gpio0.7/gpio0.8
+ *    pon_i2c. If DDM reads all-zero, probe the hardware i2c buses.
+ */
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+#include "zx279133-xgpon-onu.dtsi"
+
+/ {
+	model = "Skyworth SK-D840N";
+	compatible = "skyworth,sk-d840n", "zte,zx279133";
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	reserved-memory {
+		/* EL3 Secure Monitor / PSCI resident region (OEM patch=9ff70000) */
+		secmon_reserved: buffer@9ff70000 {
+			reg = <0x0 0x9ff70000 0x0 0x00090000>;
+			no-map;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		/* OEM keys@wps: gpio1.7, code 0x211 (KEY_WPS_BUTTON). */
+		button-wps {
+			label = "wps";
+			gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
+			linux,code = <0x211>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/*
+	 * Panel LEDs follow the Skyworth SK-D849N layout. zte-pond and
+	 * /etc/board.d/01_leds auto-discover the "pon"/"los"/"net" and
+	 * "lan2".."lan4" classdevs by function name, so a wrong GPIO here
+	 * only mislights a lamp and never blocks networking.
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led-pon {
+			function = "pon";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio3 15 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-los {
+			function = "los";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-net {
+			function = "net";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio1 8 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan2 {
+			function = "lan2";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan3 {
+			function = "lan3";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 4 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan4 {
+			function = "lan4";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		/*
+		 * The OEM zx-leds table drives two separate per-port USB lamps:
+		 * led_usb1 = gpio2.3 and led_usb2 = gpio2.6 (active low). Keep one
+		 * usbport trigger per lamp so each port lights its own LED.
+		 */
+		led-usb1 {
+			function = "usb1";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio2 3 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb2_port1>;
+			default-state = "off";
+		};
+
+		led-usb2 {
+			function = "usb2";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb3_port1>;
+			default-state = "off";
+		};
+
+		/* OEM led_phone1 = gpio1.5 (gpio2.3 belongs to the USB1 lamp). */
+		led-phone1 {
+			function = "phone";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		/* OEM led_wps = gpio0.13, next to the WPS key on gpio1.7. */
+		led-wps {
+			function = "wps";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+};
+
+/* Both xHCI blocks are populated (USB2 @ 0x15008000, USB3 @ 0x15010000). */
+&usb2 {
+	status = "okay";
+};
+
+/*
+ * RTL8221B-VB-CG C45 PHY at MDIO1 PHY5 (same wiring as SK-D849N CU and
+ * CMDC HX5-9saLite). No PHY reset GPIO is described: the vendor U-Boot
+ * releases the PHY before hand-off, and asserting a guessed reset line
+ * from Linux can leave the PHY in a bad state.
+ */
+&mdio1 {
+	status = "okay";
+
+	rtl8221b: ethernet-phy@5 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x5>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_GREEN>;
+				function = "lan1";
+			};
+		};
+	};
+};
+
+&nppt {
+	label = "lan1";
+	phy-handle = <&rtl8221b>;
+};
+
+&direct_ge_ports {
+	port@1 {
+		label = "lan2";
+	};
+
+	port@2 {
+		label = "lan3";
+	};
+
+	port@3 {
+		label = "lan4";
+	};
+};
+
+/*
+ * GN28L95/97 BOSA laser TX power-down on gpio2.2 (p2-5), active-low
+ * (LOW = tx enabled); OPSD (optical signal detect) on gpio2.1, high
+ * active. gpio0.9 is the front-panel LOS LED on this board, so it must
+ * NOT be used as txp (which is what the F7015/SG350H templates do).
+ */
+&pon_port {
+	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
+	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_HIGH>;
+};
+
+&spifc {
+	spi-max-frequency = <50000000>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		partitions-only;
+		spi-max-frequency = <50000000>;
+		spi-tx-bus-width = <1>;
+		spi-rx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* OEM mtd1: boot, 2 MiB (U-Boot + env at 0x280004) */
+			partition@0 {
+				label = "boot";
+				reg = <0x00000000 0x00200000>;
+				read-only;
+			};
+
+			/* OEM mtd3: kernel0, 32 MiB -> ubi-concat span 0 */
+			spi_ubiconcat0: partition@200000 {
+				label = "ubiconcat0";
+				reg = <0x00200000 0x02000000>;
+			};
+
+			/* OEM mtd6: kernel1, 32 MiB -> raw FIT kernel slot */
+			partition@2200000 {
+				label = "kernel1";
+				reg = <0x02200000 0x02000000>;
+			};
+
+			/* OEM mtd7: others, 6 MiB (region code / board cfg) */
+			partition@4200000 {
+				label = "others";
+				reg = <0x04200000 0x00600000>;
+				read-only;
+			};
+
+			/* OEM mtd2: parameter tags, 4 MiB (TAGH0201 factory data) */
+			partition@4800000 {
+				label = "parameter tags";
+				reg = <0x04800000 0x00400000>;
+				read-only;
+			};
+
+			/*
+			 * OEM mtd5..mtd11: usercfg(8M)+middleware(4M)+wlan(4M)+
+			 * phoneapp0(2M)+phoneapp1(2M)+osgi0(30M)+osgi1(30M)+
+			 * plugin_data(96M) = 176 MiB contiguous
+			 * (0x04c00000..0x0fc00000) -> ubi-concat span 1.
+			 */
+			spi_ubiconcat1: partition@4c00000 {
+				label = "ubiconcat1";
+				reg = <0x04c00000 0x0b000000>;
+			};
+
+			/* OEM mtd14: awifi, 4 MiB (Wi-Fi calibration, untouched) */
+			partition@fc00000 {
+				label = "awifi";
+				reg = <0x0fc00000 0x00400000>;
+				read-only;
+			};
+		};
+	};
+};
+
+/*
+ * Single shared "ubi" MTD (208 MiB) built from the two non-contiguous
+ * reclaimable spans. The boot-mode gate keeps mtd-concat from binding on a
+ * board that enumerates a parallel Denali NAND instead of SPI-NAND.
+ * The mtd-concat node must live at the root (no reg/address), exactly like
+ * the STAR SG350H port.
+ */
+/ {
+	ubi-concat-spi {
+		compatible = "mtd-concat";
+		zte,boot-mode-mask = <0x3>;
+		zte,boot-mode-match = <0x3>;
+		devices = <&spi_ubiconcat0 &spi_ubiconcat1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x00000000 0x0d000000>;
+			};
+		};
+	};
+};
