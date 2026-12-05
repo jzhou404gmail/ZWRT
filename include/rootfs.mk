@@ -51,6 +51,16 @@ apk = \
 	--no-logfile \
 	--preserve-env
 
+# Same as "apk", but without fakeroot; used for --usermode installs in
+# non-root builds where libfakeroot cannot intercept apk's fchownat().
+apk_usermode = \
+  IPKG_INSTROOT=$(1) \
+  $(STAGING_DIR_HOST)/bin/apk \
+	--root $(1) \
+	--keys-dir $(if $(APK_KEYS),$(APK_KEYS),$(TOPDIR)) \
+	--no-logfile \
+	--preserve-env
+
 TARGET_DIR_ORIG := $(TARGET_ROOTFS_DIR)/root.orig-$(BOARD)
 
 ifdef CONFIG_CLEAN_IPKG

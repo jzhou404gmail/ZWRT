@@ -495,6 +495,7 @@ define KernelPackage/fs-nfs-common-rpcsec
   TITLE:=NFS Secure RPC
   DEPENDS:= \
 	+kmod-fs-nfs-common \
+	+kmod-crypto-krb5 \
 	+kmod-crypto-des \
 	+kmod-crypto-cbc \
 	+kmod-crypto-cts \
