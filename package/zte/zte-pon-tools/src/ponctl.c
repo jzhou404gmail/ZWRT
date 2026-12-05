@@ -48,26 +48,12 @@ struct pon_optical_telemetry {
 	char a2_page[16];
 	char apd_lut_head[32];
 	bool valid_ddm;
-	bool tx_ddm_live;
-	bool has_tx_nominal;
-	double tx_nominal_bias_ma;
-	double tx_nominal_power_dbm;
 	double temp_c;
 	double vcc_v;
 	double tx_bias_ma;
 	double tx_power_dbm;
 	double rx_power_dbm;
 };
-
-static const char *optical_tx_ddm_mode(const struct pon_optical_telemetry *opt,
-					 bool tx_enabled)
-{
-	if (!opt->valid_ddm)
-		return "unknown";
-	if (opt->tx_ddm_live)
-		return "cw";
-	return tx_enabled ? "burst" : "off";
-}
 
 struct pon_netdev_stat {
 	char name[24];
@@ -297,15 +283,6 @@ static void read_optical_telemetry(int bus_override, struct pon_optical_telemetr
 				snprintf(opt->apd_lut_head, sizeof(opt->apd_lut_head), "%s", eq);
 			else if ((!strcmp(line, "calib_chip") || !strcmp(line, "chip")) && *eq)
 				snprintf(opt->chip, sizeof(opt->chip), "%s", eq);
-			else if (!strcmp(line, "calib_tx_bias_ma") && *eq) {
-				opt->tx_nominal_bias_ma = atof(eq);
-				if (opt->tx_nominal_bias_ma > 0.0)
-					opt->has_tx_nominal = true;
-			} else if (!strcmp(line, "calib_tx_power_dbm") && *eq) {
-				opt->tx_nominal_power_dbm = atof(eq);
-				if (opt->tx_nominal_power_dbm > -39.0)
-					opt->has_tx_nominal = true;
-			}
 		}
 		fclose(fp);
 	}
@@ -366,7 +343,6 @@ static void read_optical_telemetry(int bus_override, struct pon_optical_telemetr
 				opt->tx_bias_ma = (double)bias_raw * 0.002;
 				opt->tx_power_dbm = mw_to_dbm((double)tx_raw * 0.0001);
 				opt->rx_power_dbm = mw_to_dbm((double)rx_raw * 0.0001);
-				opt->tx_ddm_live = bias_raw != 0U || tx_raw != 0U;
 			}
 		}
 		close(fd);
@@ -964,26 +940,14 @@ static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
 	if (opt.valid_ddm) {
 		sb_appendf(&sb,
 			   ",\"temp_c\":%.2f,\"vcc_v\":%.3f,\"tx_bias_ma\":%.2f,"
-			   "\"tx_power_dbm\":%.2f,\"rx_power_dbm\":%.2f",
+			   "\"tx_power_dbm\":%.2f,\"rx_power_dbm\":%.2f}",
 			   opt.temp_c, opt.vcc_v, opt.tx_bias_ma,
 			   opt.tx_power_dbm, opt.rx_power_dbm);
 	} else {
 		sb_puts(&sb,
 			",\"temp_c\":null,\"vcc_v\":null,\"tx_bias_ma\":null,"
-			"\"tx_power_dbm\":null,\"rx_power_dbm\":null");
+			"\"tx_power_dbm\":null,\"rx_power_dbm\":null}");
 	}
-	sb_puts(&sb, ",\"tx_ddm\":");
-	sb_put_json_str(&sb, optical_tx_ddm_mode(&opt, info.tx_enabled != 0));
-	sb_appendf(&sb, ",\"tx_ddm_live\":%s",
-		   opt.tx_ddm_live ? "true" : "false");
-	if (opt.has_tx_nominal)
-		sb_appendf(&sb,
-			   ",\"tx_nominal_bias_ma\":%.2f,\"tx_nominal_power_dbm\":%.2f",
-			   opt.tx_nominal_bias_ma, opt.tx_nominal_power_dbm);
-	else
-		sb_puts(&sb,
-			",\"tx_nominal_bias_ma\":null,\"tx_nominal_power_dbm\":null");
-	sb_puts(&sb, "}");
 
 	/* Netdevs: native PON netdev + '<pon>.<vid>' VLAN subinterfaces ONLY */
 	sb_puts(&sb, ",\"netdevs\":{\"pon\":");
@@ -1135,21 +1099,10 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 	       (unsigned int)info.deactivate_cnt,
 	       (unsigned int)info.disable_sn_cnt);
 	if (opt.valid_ddm) {
-		const char *tx_mode = optical_tx_ddm_mode(&opt, info.tx_enabled != 0);
-
 		printf("Optical %s    : RX=%.2f dBm TX=%.2f dBm Bias=%.2f mA Temp=%.2f C Vcc=%.3f V (%s)\n",
 		       opt.chip[0] ? opt.chip : "BOSA",
 		       opt.rx_power_dbm, opt.tx_power_dbm, opt.tx_bias_ma,
 		       opt.temp_c, opt.vcc_v, opt.calib_status);
-		if (!strcmp(tx_mode, "burst"))
-			printf("TX DDM            : burst mode (live TX bias/power not measurable)\n");
-		else if (!strcmp(tx_mode, "off"))
-			printf("TX DDM            : laser off\n");
-		else
-			printf("TX DDM            : %s\n", tx_mode);
-		if (opt.has_tx_nominal)
-			printf("TX Nominal        : %.2f dBm / %.2f mA\n",
-			       opt.tx_nominal_power_dbm, opt.tx_nominal_bias_ma);
 	} else {
 		printf("Optical %s    : DDM=%s calib=%s (bus=%s)\n",
 		       opt.chip[0] ? opt.chip : "BOSA",
@@ -1439,10 +1392,6 @@ static int cmd_ddm(const char *pon_cfg_path)
 		       "tx_power_dbm=%.2f\nrx_power_dbm=%.2f\n",
 		       opt.temp_c, opt.vcc_v, opt.tx_bias_ma,
 		       opt.tx_power_dbm, opt.rx_power_dbm);
-		printf("tx_ddm=%s\n", optical_tx_ddm_mode(&opt, true));
-		if (opt.has_tx_nominal)
-			printf("tx_nominal_bias_ma=%.2f\ntx_nominal_power_dbm=%.2f\n",
-			       opt.tx_nominal_bias_ma, opt.tx_nominal_power_dbm);
 	}
 	return 0;
 }

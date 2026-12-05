@@ -415,9 +415,6 @@ static void oam_send_info_pdu(struct zte_pond_ctx *ctx, uint16_t flags,
 	}
 
 	body[off++] = 0x00U; /* End-of-TLV marker */
-	fprintf(stderr, "OAMDBG TX flags=0x%04x ext=%d ver=0x%02x rev=%u len=%zu\n",
-		(unsigned int)flags, ext_mode, (unsigned int)ext_ver,
-		(unsigned int)ctx->oam_local_rev, off);
 	(void)oam_send_frame(ctx, flags, 0x00U, body, off);
 }
 
@@ -968,10 +965,6 @@ void zte_oam_process_frame(struct zte_pond_ctx *ctx, const uint8_t *buf, size_t 
 	memcpy(ctx->oam_olt_mac, &buf[6], 6);
 	rx_flags = oam_be16(&buf[15]);
 	code = buf[17];
-	fprintf(stderr, "OAMDBG RX src=%02x:%02x:%02x:%02x:%02x:%02x flags=0x%04x code=0x%02x len=%zu rev=%u disc=%d\n",
-		buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-		(unsigned int)rx_flags, (unsigned int)code, len,
-		(unsigned int)ctx->oam_local_rev, ctx->oam_discovery_complete);
 
 	if (code == 0x00U) {
 		const uint8_t *p = &buf[18];
@@ -994,13 +987,8 @@ void zte_oam_process_frame(struct zte_pond_ctx *ctx, const uint8_t *buf, size_t 
 			p += l;
 			rem -= l;
 		}
-		if (!peer_local) {
-			fprintf(stderr, "OAMDBG RX-info NO-local-tlv len=%zu\n", len);
+		if (!peer_local)
 			return;
-		}
-		fprintf(stderr, "OAMDBG RX-info local=%d ext=%d extlen=%u disc=%d ctc=%d\n",
-			!!peer_local, !!peer_ext, (unsigned int)peer_ext_len,
-			ctx->oam_discovery_complete, ctx->oam_ctc_supported);
 
 		ctx->oam_remote_seen = true;
 		memcpy(ctx->oam_peer_local, peer_local, 16U);

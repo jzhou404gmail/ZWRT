@@ -42,7 +42,6 @@ define Package/zte-pon-tools/install
 	$(INSTALL_BIN) ./files/zte-pond.init $(1)/etc/init.d/zte-pond
 	$(INSTALL_BIN) ./files/12-zte-pon-mac $(1)/etc/uci-defaults/12_zte-pon-mac
 	$(INSTALL_BIN) ./files/99-zte-onu-network $(1)/etc/uci-defaults/99-zte-onu-network
-	$(INSTALL_BIN) ./files/98-zte-pon-mode-from-dt $(1)/etc/uci-defaults/98-zte-pon-mode-from-dt
 	$(INSTALL_DATA) ./files/99_09_zte_onu_diag $(1)/lib/preinit/99_09_zte_onu_diag
 	$(INSTALL_BIN) ./files/zte-onu-diag $(1)/usr/bin/zte-onu-diag
 	$(INSTALL_BIN) ./files/zte-pon-debug $(1)/usr/sbin/zte-pon-debug
