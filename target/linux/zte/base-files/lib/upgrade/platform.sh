@@ -30,6 +30,31 @@ zte_board_name() {
 	echo "${name:-generic}"
 }
 
+# zxboot ONU kernel slot name.
+#
+# Every model except the SK-D840N "slot A" layout keeps OpenWrt in the OEM
+# `kernel1` slot (slot B) and folds `kernel0` into the shared UBI. The SK-D840N
+# slot-A layout instead boots the vendor-format FIT from `kernel0` and leaves
+# the factory firmware untouched in `kernel1`, so the slot must be resolved by
+# name instead of hardcoding kernel1.
+zte_kernel_slot_name() {
+	local model
+
+	# Only the SK-D840N "slot A" layout boots the vendor-format FIT from
+	# kernel0 and leaves the factory image in kernel1.  The canonical
+	# skyworth_sk-d840n image (and every other zxboot ONU) must keep OpenWrt
+	# in kernel1: the stock zxboot strips the 0x99999999/480-byte header only
+	# on the kernel1 path, so writing the canonical FIT to kernel0 makes
+	# `bootm` fail with "Wrong Image Format".
+	model="$(cat /proc/device-tree/model 2>/dev/null)"
+	case "$model" in
+		*"slot A"*|*"SlotA"*|*"slot-A"*)
+			echo kernel0 ;;
+		*)
+			echo kernel1 ;;
+	esac
+}
+
 zte_le32() {
 	set -- $(dd if="$1" bs=4 skip="$2" count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "0x%02x "')
 	[ $# -eq 4 ] || return 1
@@ -258,9 +283,9 @@ zte_onu_check_kernel_slot() {
 		return 1
 	}
 
-	mtd_idx="$(find_mtd_index kernel1)"
+	mtd_idx="$(find_mtd_index "$kslot")"
 	[ -n "$mtd_idx" ] || {
-		v "kernel1 MTD partition not found"
+		v "$kslot MTD partition not found"
 		return 1
 	}
 
@@ -272,7 +297,7 @@ zte_onu_check_kernel_slot() {
 			max_sz=$((part_sz))
 			[ "$max_sz" -gt $((4 * erasesz)) ] && max_sz=$((max_sz - 4 * erasesz))
 			if [ "$img_size" -gt "$max_sz" ]; then
-				v "ZTE ONU kernel-slot image ($img_size bytes) exceeds usable kernel1 slot ($max_sz bytes)"
+				v "ZTE ONU kernel-slot image ($img_size bytes) exceeds usable $kslot slot ($max_sz bytes)"
 				return 1
 			fi
 		fi
@@ -284,10 +309,12 @@ zte_onu_check_kernel_slot() {
 zte_zxboot_ubi_check_image() {
 	local img="$1"
 	local board cmd board_dir ktmp="/tmp/zxboot-kcheck.$$"
-	local rootfs_sz rootfs_type rc=0
+	local rootfs_sz rootfs_type rc=0 kslot
 
-	if [ -z "$(find_mtd_index kernel1)" ] || [ -z "$(find_mtd_index ubi)" ]; then
-		v "kernel1/ubi MTD partitions not found"
+	kslot="$(zte_kernel_slot_name)"
+
+	if [ -z "$(find_mtd_index "$kslot")" ] || [ -z "$(find_mtd_index ubi)" ]; then
+		v "$kslot/ubi MTD partitions not found"
 		return 1
 	fi
 
@@ -323,12 +350,14 @@ zte_zxboot_ubi_check_image() {
 
 zte_zxboot_ubi_do_upgrade() {
 	local img="$1"
-	local kmtd kdev cmd board_dir ktmp="/tmp/zxboot-kernel1.bin"
-	local rootfs_sz rootfs_type
+	local kmtd kdev cmd board_dir ktmp="/tmp/zxboot-kernel.bin"
+	local rootfs_sz rootfs_type kslot
 
-	kmtd="$(find_mtd_index kernel1)"
+	kslot="$(zte_kernel_slot_name)"
+
+	kmtd="$(find_mtd_index "$kslot")"
 	[ -n "$kmtd" ] || {
-		v "kernel1 MTD partition not found"
+		v "$kslot MTD partition not found"
 		return 1
 	}
 	kdev="/dev/mtd${kmtd}"
@@ -376,17 +405,17 @@ zte_zxboot_ubi_do_upgrade() {
 		return 1
 	fi
 
-	v "Erasing kernel1 ($kdev)..."
+	v "Erasing $kslot ($kdev)..."
 	if ! flash_erase "$kdev" 0 0; then
 		rm -f "$ktmp"
-		v "failed to erase $kdev (kernel1); flash untouched"
+		v "failed to erase $kdev ($kslot); flash untouched"
 		return 1
 	fi
 
-	v "Writing pure-FIT image to kernel1 ($kdev)..."
+	v "Writing vendor-format FIT image to $kslot ($kdev)..."
 	if ! nandwrite -p "$kdev" "$ktmp"; then
 		rm -f "$ktmp"
-		v "failed to write pure-FIT image to $kdev (kernel1)"
+		v "failed to write vendor-format FIT image to $kdev ($kslot)"
 		return 1
 	fi
 	rm -f "$ktmp"
@@ -682,6 +711,27 @@ zte_plugin_reset_overlay() {
 	rmdir "$mnt"
 }
 
+# True when the sysupgrade tar carries a plain (unwrapped) FIT kernel, i.e. a
+# board that boots `kernel1` with a bare `bootm` instead of the zxboot
+# 0x99999999 vendor slot. Such boards use the generic nand.sh path with
+# CI_KERNPART=kernel1; zxboot never inspects the slot.
+zte_is_raw_fit_image() {
+	local img="$1"
+	local cmd board_dir ktmp="/tmp/zte-rawfit.$$" rc=1
+
+	[ -f "$img" ] || return 1
+	cmd="$(identify_if_gzip "$img")cat"
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+	[ -n "$board_dir" ] || return 1
+
+	if $cmd < "$img" | tar xOf - "$board_dir/kernel" > "$ktmp" 2>/dev/null && [ -s "$ktmp" ]; then
+		[ "$(dd if="$ktmp" bs=4 count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "%02x"')" = "d00dfeed" ] && rc=0
+	fi
+	rm -f "$ktmp"
+	return $rc
+}
+
 platform_check_image() {
 	case "$(zte_board_name)" in
 		zte,zx279133-sr1010)
@@ -691,7 +741,12 @@ platform_check_image() {
 			zte_sr1010_max_check_image "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ]; then
+			if [ -n "$(find_mtd_index kernel1)" ] && [ -n "$(find_mtd_index ubi)" ] && \
+			   zte_is_raw_fit_image "$1"; then
+				CI_KERNPART="kernel1"
+				CI_UBIPART="ubi"
+				nand_do_platform_check "$(zte_board_name)" "$1"
+			elif [ -n "$(find_mtd_index kernel1)" ]; then
 				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
 					zte_onu_check_image "$1"
 				else
@@ -724,7 +779,12 @@ platform_do_upgrade() {
 			zte_sr1010_max_do_upgrade "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ]; then
+			if [ -n "$(find_mtd_index kernel1)" ] && [ -n "$(find_mtd_index ubi)" ] && \
+			   zte_is_raw_fit_image "$1"; then
+				CI_KERNPART="kernel1"
+				CI_UBIPART="ubi"
+				nand_do_upgrade "$1"
+			elif [ -n "$(find_mtd_index kernel1)" ]; then
 				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
 					zte_onu_do_upgrade "$1" || {
 						v "ZTE ONU kernel1 firmware flash failed"
