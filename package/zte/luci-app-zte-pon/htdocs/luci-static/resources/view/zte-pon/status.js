@@ -528,19 +528,23 @@ return view.extend({
 		var calibTone = (opt.calib_status === 'applied' || opt.calib_status === 'already_calibrated')
 			? 'ok'
 			: (opt.calib_status === 'partition_present' || opt.calib_busy ? 'warn' : 'err');
+		var txMode = opt.tx_ddm || 'unknown';
+		var txNote = (txMode === 'burst')
+			? ' ' + _('TX bias/power are gated in burst mode; the value below is the factory nominal, not a live sample.')
+			: '';
 
 		return E('section', { 'class': 'zpon-card' }, [
 			E('div', { 'class': 'zpon-card-header' }, [
 				E('div', {}, [
 					E('h3', { 'class': 'zpon-card-title' }, _('Optical Transceiver Telemetry (SFF-8472 DDM)')),
-					E('div', { 'class': 'zpon-card-sub' }, _('Real-time BOSA optical power, bias, temperature, and calibration status'))
+					E('div', { 'class': 'zpon-card-sub' }, _('Real-time BOSA optical power, bias, temperature, and calibration status') + txNote)
 				]),
 				api.pill(calibTone, _('Calibration: %s').format(calibStatus))
 			]),
 			E('div', { 'class': 'zpon-ddm-grid' }, [
 				api.renderDdmGauge('rx', opt.rx_power_dbm),
-				api.renderDdmGauge('tx', opt.tx_power_dbm),
-				api.renderDdmGauge('bias', opt.tx_bias_ma),
+				api.renderDdmGauge('tx', opt.tx_power_dbm, { mode: txMode, nominal: opt.tx_nominal_power_dbm }),
+				api.renderDdmGauge('bias', opt.tx_bias_ma, { mode: txMode, nominal: opt.tx_nominal_bias_ma }),
 				api.renderDdmGauge('temp', opt.temp_c),
 				api.renderDdmGauge('vcc', opt.vcc_v)
 			]),
@@ -550,7 +554,8 @@ return view.extend({
 				E('span', {}, [_('Partition: '), E('strong', {}, opt.calib_partition || '-')]),
 				E('span', {}, [_('Calib Bytes: '), E('strong', {}, opt.calib_bytes !== undefined ? String(opt.calib_bytes) : '-')]),
 				E('span', {}, [_('A2 Status: '), E('strong', {}, (opt.a2_status || '-') + (opt.a2_page ? ' (' + opt.a2_page + ')' : ''))]),
-				E('span', {}, [_('APD LUT: '), E('strong', {}, opt.apd_lut_head || '-')])
+				E('span', {}, [_('APD LUT: '), E('strong', {}, opt.apd_lut_head || '-')]),
+				E('span', {}, [_('TX DDM: '), E('strong', {}, txMode)])
 			])
 		]);
 	},

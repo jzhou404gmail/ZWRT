@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,12 @@ typedef int (*zc_i2c_write_fn)(int bus, uint8_t addr, uint8_t reg, uint8_t val);
 
 static zc_i2c_read_fn g_mock_i2c_read;
 static zc_i2c_write_fn g_mock_i2c_write;
+
+/* Factory nominal TX operating point parsed from the OEM A2 table.  This is
+ * not a live DDM sample: burst-mode 10G-EPON ONUs gate the laser for a few
+ * microseconds per grant, so A2 0x64/0x66 read back as zero. */
+static double g_calib_nom_bias_ma;
+static double g_calib_nom_power_dbm;
 
 void zc_pon_calib_set_i2c_mock(zc_i2c_read_fn rfn, zc_i2c_write_fn wfn)
 {
@@ -911,6 +918,19 @@ static int program_ux_ini(int fd, int bus, const char *ini_path, bool is_ux3361,
 					   secs[i].start_reg, secs[i].end_reg,
 					   vals, pres) < 0)
 			continue;
+		if (!strcmp(secs[i].sec, "A2")) {
+			if (pres[0x64] && pres[0x65]) {
+				uint16_t raw = ((uint16_t)vals[0x64] << 8) | vals[0x65];
+				if (raw)
+					g_calib_nom_bias_ma = (double)raw * 0.002;
+			}
+			if (pres[0x66] && pres[0x67]) {
+				uint16_t raw = ((uint16_t)vals[0x66] << 8) | vals[0x67];
+				double mw = (double)raw * 0.0001;
+				if (mw > 0.0001)
+					g_calib_nom_power_dbm = 10.0 * log10(mw);
+			}
+		}
 		rc = bosa_select_page(fd, bus, secs[i].page, 5000U);
 		for (int r = secs[i].start_reg; r <= secs[i].end_reg && !rc; r++) {
 			if (!pres[r] || r == secs[i].skip_reg)
@@ -1320,7 +1340,8 @@ static void write_calib_state_file(const char *status, const char *chip,
 		 "calib_part=%s\ncalib_part_name=%s\ncalib_source=%s\n"
 		 "calib_bus=%d\ncalib_bytes=%u\n"
 		 "apd_lut_head=0x%02x 0x%02x 0x%02x 0x%02x\n"
-		 "calib_a2_60=0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x\n",
+		 "calib_a2_60=0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x\n"
+		 "calib_tx_bias_ma=%.2f\ncalib_tx_power_dbm=%.2f\n",
 		 status, chip, fmt,
 		 part_idx && *part_idx ? part_idx : "none",
 		 part_name && *part_name ? part_name : "none",
@@ -1328,7 +1349,8 @@ static void write_calib_state_file(const char *status, const char *chip,
 		 bus, (unsigned int)wrote,
 		 apd_head[0], apd_head[1], apd_head[2], apd_head[3],
 		 a2_60[0], a2_60[1], a2_60[2], a2_60[3], a2_60[4],
-		 a2_60[5], a2_60[6], a2_60[7], a2_60[8], a2_60[9]);
+		 a2_60[5], a2_60[6], a2_60[7], a2_60[8], a2_60[9],
+		 g_calib_nom_bias_ma, g_calib_nom_power_dbm);
 
 	snprintf(tmp, sizeof(tmp), "%s.tmp", st_path);
 	FILE *fp = fopen(tmp, "w");
@@ -1408,6 +1430,9 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 int zte_pon_calibrate_main(int argc, char **argv)
 {
 	bool force = false;
+
+	g_calib_nom_bias_ma = 0.0;
+	g_calib_nom_power_dbm = 0.0;
 	const char *step_arg = "all";
 	int bus_arg = -1;
 

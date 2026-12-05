@@ -1484,3 +1484,21 @@ msgstr "EPON 短型号（c7/0001）"
 
 msgid "Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank uses the first 4 bytes of Equipment ID; CTC 3.0 always reports full Equipment ID in Extended_Model."
 msgstr "可选：CTC 扩展 OAM c7/0001 上报的 4 字节短型号（如 TEWA-769E 对应的 769E）。留空默认取 Equipment ID 前 4 字节；CTC 3.0 同时在 16 字节 Extended_Model 字段上报完整 Equipment ID。"
+
+msgid "Burst mode"
+msgstr "突发模式"
+
+msgid "Laser off"
+msgstr "激光关闭"
+
+msgid "Factory nominal: %s %s"
+msgstr "出厂标称：%s %s"
+
+msgid "Live DDM is not measurable in burst mode"
+msgstr "突发模式下无法测量实时 DDM"
+
+msgid "TX bias/power are gated in burst mode; the value below is the factory nominal, not a live sample."
+msgstr "突发模式下激光仅在授权窗口内发光，偏置/发送功率无法实时采样；下方显示的是出厂标称值，不是实时值。"
+
+msgid "TX DDM: "
+msgstr "TX DDM："

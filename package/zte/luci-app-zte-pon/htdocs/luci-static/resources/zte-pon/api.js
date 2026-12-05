@@ -301,37 +301,47 @@ function ddmSpec(kind) {
 	return specs[kind];
 }
 
-function renderDdmGauge(kind, rawVal) {
+function renderDdmGauge(kind, rawVal, opts) {
 	var spec = ddmSpec(kind);
-	var num = (rawVal === null || rawVal === undefined || rawVal === '') ? NaN : Number(rawVal);
-	var hasVal = isFinite(num);
+	opts = opts || {};
+	var burst = (opts.mode === 'burst');
+	var off = (opts.mode === 'off');
+	var raw = (rawVal === null || rawVal === undefined || rawVal === '') ? NaN : Number(rawVal);
+	var nominal = (opts.nominal === null || opts.nominal === undefined || opts.nominal === '') ? NaN : Number(opts.nominal);
+	var hasNominal = isFinite(nominal);
+	var live = isFinite(raw) && !burst && !off;
+	var gaugeNum = live ? raw : (burst && hasNominal ? nominal : NaN);
 	var span = spec.max - spec.min;
 	var safeLeft = ((spec.safeMin - spec.min) / span) * 100;
 	var safeWidth = ((spec.safeMax - spec.safeMin) / span) * 100;
-	var pct = hasVal ? clamp(((num - spec.min) / span) * 100, 0, 100) : 0;
+	var pct = isFinite(gaugeNum) ? clamp(((gaugeNum - spec.min) / span) * 100, 0, 100) : 0;
 
 	var tone = 'muted';
 	var badge = _('N/A');
-	if (hasVal) {
-		if (num >= spec.safeMin && num <= spec.safeMax) {
+	if (burst) {
+		badge = _('Burst mode');
+	} else if (off) {
+		badge = _('Laser off');
+	} else if (live) {
+		if (raw >= spec.safeMin && raw <= spec.safeMax) {
 			tone = 'ok';
 			badge = _('Optimal');
-		} else if (num >= spec.warnMin && num <= spec.warnMax) {
+		} else if (raw >= spec.warnMin && raw <= spec.warnMax) {
 			tone = 'warn';
 			badge = _('Marginal');
 		} else {
 			tone = 'err';
-			badge = (kind === 'rx' && num <= -35) ? _('No Signal') : _('Alert');
+			badge = (kind === 'rx' && raw <= -35) ? _('No Signal') : _('Alert');
 		}
 	}
 
-	return E('div', { 'class': 'zpon-gauge' }, [
+	var rows = [
 		E('div', { 'class': 'zpon-gauge-head' }, [
 			E('span', { 'class': 'zpon-gauge-name' }, spec.title),
 			E('span', { 'class': 'zpon-pill zpon-pill-' + tone }, badge)
 		]),
 		E('div', { 'class': 'zpon-gauge-value' }, [
-			hasVal ? num.toFixed(spec.digits) : '--',
+			live ? raw.toFixed(spec.digits) : '--',
 			E('span', { 'class': 'zpon-gauge-unit' }, spec.unit)
 		]),
 		E('div', { 'class': 'zpon-gauge-track' }, [
@@ -339,12 +349,12 @@ function renderDdmGauge(kind, rawVal) {
 				'class': 'zpon-gauge-safe',
 				'style': 'left:' + safeLeft.toFixed(1) + '%;width:' + safeWidth.toFixed(1) + '%;'
 			}),
-			hasVal ? E('div', {
+			live ? E('div', {
 				'class': 'zpon-gauge-fill is-' + tone,
 				'style': 'width:' + pct.toFixed(1) + '%;'
 			}) : '',
-			hasVal ? E('div', {
-				'class': 'zpon-gauge-marker is-' + tone,
+			isFinite(gaugeNum) ? E('div', {
+				'class': 'zpon-gauge-marker is-' + (live ? tone : 'muted'),
 				'style': 'left:' + pct.toFixed(1) + '%;'
 			}) : ''
 		]),
@@ -353,7 +363,16 @@ function renderDdmGauge(kind, rawVal) {
 			E('span', {}, _('Safe: %s..%s').format(spec.safeMin, spec.safeMax)),
 			E('span', {}, String(spec.max) + ' ' + spec.unit)
 		])
-	]);
+	];
+
+	if (burst) {
+		rows.push(E('div', { 'class': 'zpon-gauge-nominal' },
+			hasNominal
+				? _('Factory nominal: %s %s').format(nominal.toFixed(spec.digits), spec.unit)
+				: _('Live DDM is not measurable in burst mode')));
+	}
+
+	return E('div', { 'class': 'zpon-gauge' }, rows);
 }
 
 function pill(tone, text) {

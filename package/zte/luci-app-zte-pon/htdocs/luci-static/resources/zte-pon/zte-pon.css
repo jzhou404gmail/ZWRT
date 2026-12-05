@@ -494,6 +494,14 @@ body.dark .zpon-modal,
 .zpon-gauge-marker.is-ok { background: var(--zpon-ok); }
 .zpon-gauge-marker.is-warn { background: var(--zpon-warn); }
 .zpon-gauge-marker.is-err { background: var(--zpon-err); }
+.zpon-gauge-marker.is-muted { background: var(--zpon-text-muted); }
+
+.zpon-gauge-nominal {
+	margin-top: 4px;
+	font-size: 10.5px;
+	font-family: var(--zpon-mono);
+	color: var(--zpon-text-muted);
+}
 
 .zpon-gauge-range {
 	display: flex;
