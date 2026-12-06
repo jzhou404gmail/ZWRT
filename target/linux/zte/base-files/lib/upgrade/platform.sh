@@ -711,28 +711,15 @@ zte_plugin_reset_overlay() {
 	rmdir "$mnt"
 }
 
-# True when the sysupgrade tar carries a plain (unwrapped) FIT kernel, i.e. a
-# board that boots `kernel1` with a bare `bootm` instead of the zxboot
-# 0x99999999 vendor slot. Such boards use the generic nand.sh path with
-# CI_KERNPART=kernel1; zxboot never inspects the slot.
-zte_is_raw_fit_image() {
-	local img="$1"
-	local cmd board_dir ktmp="/tmp/zte-rawfit.$$" rc=1
-
-	[ -f "$img" ] || return 1
-	cmd="$(identify_if_gzip "$img")cat"
-	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
-	board_dir="${board_dir%/}"
-	[ -n "$board_dir" ] || return 1
-
-	if $cmd < "$img" | tar xOf - "$board_dir/kernel" > "$ktmp" 2>/dev/null && [ -s "$ktmp" ]; then
-		[ "$(dd if="$ktmp" bs=4 count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "%02x"')" = "d00dfeed" ] && rc=0
-	fi
-	rm -f "$ktmp"
-	return $rc
+zte_mtd_is_writeable() {
+	local idx="$1" flags
+	[ -n "$idx" ] && [ -r "/sys/class/mtd/mtd${idx}/flags" ] || return 1
+	flags="$(cat "/sys/class/mtd/mtd${idx}/flags" 2>/dev/null)"
+	[ -n "$flags" ] && [ $(( flags & 0x400 )) -ne 0 ]
 }
 
 platform_check_image() {
+	local k1 k ubi
 	case "$(zte_board_name)" in
 		zte,zx279133-sr1010)
 			zte-fwslot check "$1"
@@ -741,18 +728,28 @@ platform_check_image() {
 			zte_sr1010_max_check_image "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ] && [ -n "$(find_mtd_index ubi)" ] && \
-			   zte_is_raw_fit_image "$1"; then
-				CI_KERNPART="kernel1"
-				CI_UBIPART="ubi"
-				nand_do_platform_check "$(zte_board_name)" "$1"
-			elif [ -n "$(find_mtd_index kernel1)" ]; then
-				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
+			k1="$(find_mtd_index kernel1)"
+			ubi="$(find_mtd_index ubi)"
+			if [ -n "$k1" ]; then
+				if ! zte_mtd_is_writeable "$k1"; then
+					v "flash upgrade disabled: kernel1 (mtd${k1}) is read-only"
+					return 1
+				fi
+				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$ubi" ]; then
 					zte_onu_check_image "$1"
 				else
+					if ! zte_mtd_is_writeable "$ubi"; then
+						v "flash upgrade disabled: ubi (mtd${ubi}) is read-only"
+						return 1
+					fi
 					zte_zxboot_ubi_check_image "$1"
 				fi
-			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$(find_mtd_index ubi)" ]; then
+			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$ubi" ]; then
+				k="$(find_mtd_index kernel)"
+				if ! zte_mtd_is_writeable "$k" || ! zte_mtd_is_writeable "$ubi"; then
+					v "flash upgrade disabled: target MTD partition is read-only"
+					return 1
+				fi
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_platform_check "$(zte_board_name)" "$1"
@@ -767,6 +764,7 @@ platform_check_image() {
 }
 
 platform_do_upgrade() {
+	local k1 k ubi
 	case "$(zte_board_name)" in
 		zte,zx279133-sr1010)
 			zte-fwslot flash "$1" || {
@@ -779,24 +777,34 @@ platform_do_upgrade() {
 			zte_sr1010_max_do_upgrade "$1"
 			;;
 		*)
-			if [ -n "$(find_mtd_index kernel1)" ] && [ -n "$(find_mtd_index ubi)" ] && \
-			   zte_is_raw_fit_image "$1"; then
-				CI_KERNPART="kernel1"
-				CI_UBIPART="ubi"
-				nand_do_upgrade "$1"
-			elif [ -n "$(find_mtd_index kernel1)" ]; then
-				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$(find_mtd_index ubi)" ]; then
+			k1="$(find_mtd_index kernel1)"
+			ubi="$(find_mtd_index ubi)"
+			if [ -n "$k1" ]; then
+				if ! zte_mtd_is_writeable "$k1"; then
+					v "flash upgrade disabled: kernel1 (mtd${k1}) is read-only"
+					return 1
+				fi
+				if zte_is_sr1010_vendor_pkg "$1" || [ -z "$ubi" ]; then
 					zte_onu_do_upgrade "$1" || {
 						v "ZTE ONU kernel1 firmware flash failed"
 						return 1
 					}
 				else
+					if ! zte_mtd_is_writeable "$ubi"; then
+						v "flash upgrade disabled: ubi (mtd${ubi}) is read-only"
+						return 1
+					fi
 					zte_zxboot_ubi_do_upgrade "$1" || {
 						v "ZTE ONU kernel1+UBI firmware flash failed"
 						return 1
 					}
 				fi
-			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$(find_mtd_index ubi)" ]; then
+			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$ubi" ]; then
+				k="$(find_mtd_index kernel)"
+				if ! zte_mtd_is_writeable "$k" || ! zte_mtd_is_writeable "$ubi"; then
+					v "flash upgrade disabled: target MTD partition is read-only"
+					return 1
+				fi
 				CI_KERNPART="kernel"
 				CI_UBIPART="ubi"
 				nand_do_upgrade "$1"

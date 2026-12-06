@@ -153,6 +153,12 @@ struct zte_pon_epon_info {
 	__u32 reg_state_reg;
 	__u32 dn_sync_reg;
 	__u32 los_reg;
+	__u32 eop_err_cnt;
+	__u32 l1_recov_cnt;
+	__u32 l2_recov_cnt;
+	__u32 uopc_pre_gap;
+	__u32 uopc_fifo_sel0;
+	__u32 red_fec_en;
 };
 
 #define ZTE_PON_IOC_SET_EPON_CHURNING	_IOW(ZTE_PON_IOC_MAGIC, 0x09, struct zte_pon_epon_churning)
@@ -498,6 +504,8 @@ struct zte_pond_ctx {
 	uint8_t oam_churning_key[9];
 	uint32_t oam_churning_cnt;
 	uint64_t oam_disc_done_ms;
+	uint64_t oam_remote_stable_ms;
+	uint64_t oam_last_rx_ms;
 	uint64_t next_oam_keepalive_ms;
 	bool last_epon_cnt_valid;
 	uint32_t last_epon_reg_ack;
@@ -565,6 +573,8 @@ void zte_pond_format_status_json(const struct zte_pond_ctx *ctx,
 				 struct zte_strbuf *sb);
 void zte_pond_format_datapath_json(const struct zte_pond_ctx *ctx,
 				   struct zte_strbuf *sb);
+void zte_pond_format_mib_json(const struct zte_pond_ctx *ctx,
+			      struct zte_strbuf *sb);
 void zte_pond_format_events_json(const struct zte_pond_ctx *ctx,
 				 uint32_t after_seq, struct zte_strbuf *sb);
 
