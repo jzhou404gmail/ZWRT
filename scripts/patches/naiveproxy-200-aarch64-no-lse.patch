@@ -1,0 +1,13 @@
+--- a/src/build/config/compiler_cpu_abi.gn
++++ b/src/build/config/compiler_cpu_abi.gn
+@@ -100,6 +100,10 @@
+     if (arm_cpu != "") {
+       cpu_abi_cflags += [ "-mcpu=$arm_cpu" ]
+     }
++    # ZWRT: Cortex-A53 is ARMv8.0 and has no LSE atomics.  The OpenWrt
++    # toolchain libgcc ships LSE outline-atomic helpers, so disable outline
++    # atomics and force the ARMv8.0 baseline to keep the binary runnable.
++    cpu_abi_cflags += [ "-march=armv8-a", "-mno-outline-atomics" ]
+   } else if (current_cpu == "mipsel") {
+     cpu_abi_ldflags += [ "-Wl,--hash-style=sysv" ]
+     if (custom_toolchain == "" && current_os != "openwrt") {
