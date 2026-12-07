@@ -1,0 +1,215 @@
+#!/bin/sh /etc/rc.common
+# Copyright (C) 2024 ImmortalWrt
+
+. /lib/functions.sh
+
+USE_PROCD=1
+
+START=90
+STOP=10
+
+init_conf() {
+	config_load "gecoosac"
+	config_get "db_dir" "config" "db_dir" "/etc/gecoosac/"
+	config_get "upload_dir" "config" "upload_dir" "/tmp/gecoosac/upload/"
+	config_get "enabled" "config" "enabled" "0"
+	config_get "port" "config" "port" "60650"
+	config_get "isonlyoneprot" "config" "isonlyoneprot" "1"
+	config_get "m_port" "config" "m_port" "8080"
+	config_get "https" "config" "https" "0"
+	config_get "crt_file" "config" "crt_file" "/etc/gecoosac/tls/1.crt"
+	config_get "key_file" "config" "key_file" "/etc/gecoosac/tls/1.key"
+	config_get "log" "config" "log" "1"
+	config_get_bool "auto_alias" "config" "auto_alias" "1"
+}
+
+# The AC discovers APs on its fixed 6.7.8.0/24 management subnet and its web
+# page warns when the host does not own 6.7.8.9.  Add the address as a runtime
+# alias on the LAN bridge (not a UCI change), unless the LAN already covers
+# that subnet.  The alias disappears on reboot, so it cannot leak onto a
+# configuration where the service stays disabled.
+ensure_ac_alias() {
+	local dev addr
+
+	[ "${auto_alias}" = "1" ] || return 0
+
+	dev="$(uci -q get network.lan.device)"
+	[ -n "${dev}" ] || dev="br-lan"
+	ip link show "${dev}" >/dev/null 2>&1 || return 0
+
+	# Any existing 6.7.8.x address (including a user alias) is enough.
+	addr="$(ip -4 -o addr show dev "${dev}" 2>/dev/null | awk '$4 ~ /^6\.7\.8\./ { print $4; exit }')"
+	[ -n "${addr}" ] && return 0
+
+	ip addr add 6.7.8.9/24 dev "${dev}" 2>/dev/null && \
+		logger -t gecoosac "Added 6.7.8.9/24 to ${dev} for AP discovery"
+	# Re-check after the add so a race with a user-supplied alias is harmless.
+	ip -4 -o addr show dev "${dev}" 2>/dev/null | grep -q '6\.7\.8\.' || \
+		logger -t gecoosac -p daemon.warn \
+			"Could not add 6.7.8.9/24 to ${dev}; AP discovery may fail"
+}
+
+# The AC database is a LevelDB directory under /etc/gecoosac/.  A truncated
+# CURRENT file, or a CURRENT that points at a MANIFEST which did not survive a
+# backup/restore, makes gecoosac exit at startup and procd respawn it in a
+# loop; users then "lose" the configuration they restored from the backup.
+#
+# Keep a read-only seed shipped in the image (data.db.seed, from the local
+# files/ overlay) and a snapshot taken whenever the service is stopped.  On
+# boot: discard an unreadable database, then restore the seed (first flash) or
+# the snapshot (subsequent boots) before gecoosac creates an empty one.
+db_dir_path() {
+	printf '%s/data.db' "${db_dir%/}"
+}
+
+db_is_readable() {
+	local db="$1" manifest
+
+	[ -d "${db}" ] || return 1
+	[ -s "${db}/CURRENT" ] || return 1
+	manifest="$(tr -d '\r\n' < "${db}/CURRENT" 2>/dev/null)"
+	[ -n "${manifest}" ] && [ -f "${db}/${manifest}" ]
+}
+
+# LevelDB keeps at least one non-empty .ldb or .log once any key has been
+# written.  A freshly-created, never-configured database has neither.
+db_has_data() {
+	local db="$1" f
+
+	for f in "${db}"/*.ldb "${db}"/*.log; do
+		[ -s "${f}" ] && return 0
+	done
+	return 1
+}
+
+restore_db_from() {
+	local src="$1" db="$2"
+
+	[ -d "${src}" ] || return 1
+	[ -s "${src}/CURRENT" ] || return 1
+	rm -rf "${db}.restore"
+	mkdir -p "${db}.restore" || return 1
+	cp -a "${src}/." "${db}.restore/" 2>/dev/null || {
+		rm -rf "${db}.restore"
+		return 1
+	}
+	rm -rf "${db}"
+	mv "${db}.restore" "${db}" || return 1
+}
+
+ensure_ac_db() {
+	local db seed snapshot stamp
+
+	db="$(db_dir_path)"
+	seed="${db_dir%/}/data.db.seed"
+	snapshot="${db_dir%/}/data.db.snapshot"
+
+	if [ -e "${db}" ] && ! db_is_readable "${db}"; then
+		stamp="$(date +%s)"
+		mv "${db}" "${db}.corrupt-${stamp}" 2>/dev/null && \
+			logger -t gecoosac -p daemon.warn \
+				"Moved unreadable LevelDB ${db} to ${db}.corrupt-${stamp}"
+	elif [ -e "${db}" ] && [ -d "${seed}" ] && ! db_has_data "${db}"; then
+		stamp="$(date +%s)"
+		mv "${db}" "${db}.empty-${stamp}" 2>/dev/null && \
+			logger -t gecoosac -p daemon.warn \
+				"Database ${db} was empty; restoring the shipped seed"
+	fi
+
+	[ -e "${db}" ] && return 0
+
+	if restore_db_from "${seed}" "${db}"; then
+		logger -t gecoosac "Restored AC database from seed ${seed}"
+	elif restore_db_from "${snapshot}" "${db}"; then
+		logger -t gecoosac "Restored AC database from snapshot ${snapshot}"
+	else
+		logger -t gecoosac -p daemon.warn \
+			"No usable AC database seed/snapshot; a fresh database will be created"
+	fi
+}
+
+# Snapshot the live LevelDB when the service stops cleanly, so a later boot can
+# recover the AP list even if the database itself gets truncated.
+snapshot_ac_db() {
+	local db snapshot
+
+	db="$(db_dir_path)"
+	snapshot="${db_dir%/}/data.db.snapshot"
+
+	db_is_readable "${db}" || return 0
+	rm -rf "${snapshot}.new"
+	mkdir -p "${snapshot}.new" || return 0
+	cp -a "${db}/." "${snapshot}.new/" 2>/dev/null || {
+		rm -rf "${snapshot}.new"
+		return 0
+	}
+	rm -rf "${snapshot}"
+	mv "${snapshot}.new" "${snapshot}" 2>/dev/null || \
+		logger -t gecoosac -p daemon.warn "Failed to update ${snapshot}"
+}
+
+start_service() {
+	init_conf
+	[ "${enabled}" = "1" ] || return 0
+
+	mkdir -p "${upload_dir}" "${db_dir}" 2>/dev/null
+	ensure_ac_db
+	ensure_ac_alias
+
+	procd_open_instance gecoosac
+	procd_set_param command "/usr/bin/gecoosac"
+	procd_append_param command -f "${upload_dir}"
+	procd_append_param command -p "${port}"
+	procd_append_param command -debug "0"
+	procd_append_param command -dbpath "${db_dir}"
+	procd_append_param command -token "1"
+	if [ "${isonlyoneprot}" = "0" ]; then
+		procd_append_param command -isonlyoneprot "0"
+		procd_append_param command -mp "${m_port}"
+		if [ "${https}" = "1" ]; then
+			procd_append_param command -https "1"
+			procd_append_param command -crt "${crt_file}"
+			procd_append_param command -key "${key_file}"
+		else
+			procd_append_param command -https "0"
+		fi
+	else
+		procd_append_param command -isonlyoneprot "1"
+	fi
+	procd_append_param command -showtip "0"
+	procd_set_param env GIN_MODE=release
+	procd_set_param pidfile /var/run/gecoosac.pid
+	procd_set_param stdout $log
+	procd_set_param stderr $log
+	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
+	procd_close_instance
+}
+
+stop_service(){
+	init_conf
+}
+
+# rc.common calls service_stopped() after procd_kill() has torn the instance
+# down, so LevelDB is already closed here.  Snapshot at that point instead of
+# calling procd_kill() from stop_service() (which rc.common then repeats and
+# prints a harmless "Not found" error for).
+service_stopped() {
+	init_conf
+
+	local i=0
+	while pgrep -f '^/usr/bin/gecoosac' >/dev/null 2>&1 && [ "${i}" -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	snapshot_ac_db
+}
+
+reload_service()
+{
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "gecoosac"
+}
