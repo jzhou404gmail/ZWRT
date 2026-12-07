@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# First-boot / sysupgrade repair for the IPv6 WAN interface.
+#
+# /bin/config_generate already creates network.wan6 when a fresh wan is
+# generated with proto=dhcp or proto=pppoe.  Configs preserved across
+# sysupgrade (or a WAN created later from LuCI/the PON page) can lack it,
+# which leaves the LuCI "WAN6" interface missing even though IPv6 works
+# through the dynamic wan_6 interface.
+#
+# Only fill the gap: never override an existing wan6 section (even a
+# disabled one), and honour an explicit IPv4-only wan (wan.ipv6=0).
+
+[ -f /etc/config/network ] || exit 0
+
+wan_proto="$(uci -q get network.wan.proto)"
+case "$wan_proto" in
+	pppoe|dhcp) ;;
+	*) exit 0 ;;
+esac
+
+[ "$(uci -q get network.wan.ipv6)" = "0" ] && exit 0
+
+# Any existing section (including proto=none / disabled) is user intent.
+[ -n "$(uci -q get network.wan6)" ] && exit 0
+
+dev=""
+case "$wan_proto" in
+	pppoe)
+		dev="@wan"
+		;;
+	dhcp)
+		dev="$(uci -q get network.wan.device)"
+		[ -n "$dev" ] || dev="$(uci -q get network.wan.ifname)"
+		;;
+esac
+[ -n "$dev" ] || exit 0
+
+uci -q batch <<-EOF
+	set network.wan6='interface'
+	set network.wan6.device='$dev'
+	set network.wan6.proto='dhcpv6'
+	set network.wan6.auto='1'
+	commit network
+EOF
+
+# PPPoE needs IPv6CP enabled on the parent to bring @wan up.
+if [ "$wan_proto" = "pppoe" ] && [ -z "$(uci -q get network.wan.ipv6)" ]; then
+	uci -q set network.wan.ipv6='1'
+	uci -q commit network
+fi
+
+logger -t zte-wan6 "Created network.wan6 (dhcpv6 on $dev) for $wan_proto WAN"
+exit 0
