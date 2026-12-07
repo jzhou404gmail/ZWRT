@@ -1,0 +1,96 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# SK-D840N front-panel LED triggers.
+#
+# 01_leds only runs on the very first boot, so a unit upgraded with its old
+# /etc/config/system (or one whose config was restored from a backup) ends
+# up with no `config led` sections at all: all four LAN lamps and the 光信号
+# lamp stay dark even though the classdevs are registered.  Re-add the
+# missing sections on every boot, before /etc/init.d/led (START=96) applies
+# them.
+#
+# LAN1 is the RTL8226 PHY LED0; LAN2..4 are SoC GPIOs gpio4.3..gpio4.5.
+# Discover the classdev name instead of hardcoding it ("...:05:green:lan1"
+# for the PHY, "green:lan2" for the GPIOs) and keep the speed-specific mode
+# for PHY LEDs, because Realtek PHYs latch LINK_10|LINK_100 and reject a
+# plain "link" request.
+#
+# The 光信号 lamp is gpio0.9 (OEM led_los) and stays owned by zte-pond:
+# red on loss of signal, off while the fiber is good.  Earlier builds put
+# it under UCI (netdev/pon), which inverted that and left it red with a
+# healthy link; drop such sections so zte-pond can reclaim the classdev.
+
+START=95
+
+MODEL="$(tr -d '\0' < /proc/device-tree/compatible 2>/dev/null)"
+
+changed=0
+
+have_led() {
+	uci -q show system 2>/dev/null | grep -qF "sysfs='$1'"
+}
+
+drop_led_sysfs() {
+	local sysfs="$1" sec
+
+	while :; do
+		sec="$(uci -q show system 2>/dev/null | \
+			sed -n "s/^system\.\([^.=]*\)\.sysfs='$sysfs'$/\1/p" | \
+			head -1)"
+		[ -n "$sec" ] || break
+		uci -q delete "system.$sec" || break
+		changed=1
+	done
+}
+
+add_led() {
+	local name="$1" sysfs="$2" dev="$3" mode="$4" sec
+
+	have_led "$sysfs" && return 0
+	sec="$(uci -q add system led)" || return 1
+	[ -n "$sec" ] || return 1
+	uci -q set "system.$sec.name=$name"
+	uci -q set "system.$sec.sysfs=$sysfs"
+	uci -q set "system.$sec.trigger=netdev"
+	uci -q set "system.$sec.dev=$dev"
+	uci -q set "system.$sec.mode=$mode"
+	changed=1
+}
+
+add_lan_leds() {
+	local idx port cand sysfs mode
+
+	for idx in 1 2 3 4; do
+		port="lan$idx"
+		# There may be two classdevs for LAN1 (RTL8226 PHY LED0 and the
+		# OEM gpio4.2 lamp); configure every one that exists.
+		for cand in /sys/class/leds/*:"$port"; do
+			[ -e "$cand" ] || continue
+			sysfs="${cand##*/}"
+			if [ -e "$cand/device/phy_id" ]; then
+				mode="link_10 link_100 link_1000 link_2500 tx rx"
+			else
+				mode="link tx rx"
+			fi
+			add_led "LAN$idx" "$sysfs" "$port" "$mode"
+		done
+	done
+}
+
+start() {
+	# Keep this inside start(): rc.common sources the script for `enable`,
+	# and a top-level `exit 0` would abort the S95 symlink creation.
+	case "$MODEL" in
+	*skyworth,sk-d840n*) ;;
+	*) return 0 ;;
+	esac
+
+	drop_led_sysfs "red:los"
+	add_lan_leds
+
+	[ "$changed" = 1 ] && {
+		uci -q commit system
+		logger -t zte-panel-leds "added missing SK-D840N panel LED triggers"
+	}
+}
