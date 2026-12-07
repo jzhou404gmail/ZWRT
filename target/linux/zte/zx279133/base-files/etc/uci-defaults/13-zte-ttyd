@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# LuCI 系统 -> 终端 embeds ttyd in an iframe on ttyd's own port.
+#
+# Two problems seen on SK-D840N:
+#  - the package default `-i @lan` makes ttyd bind only one address of
+#    br-lan; with the Gecoos AC alias 6.7.8.9 present it picked that address
+#    and the browser's <LAN IP>:7681 connection was refused.  Bind 0.0.0.0
+#    instead (the firewall still keeps WAN out of the LAN zone).
+#  - `command /bin/login` drops to a login prompt over the pty; open a root
+#    login shell directly, LuCI has already authenticated the session.
+#
+# This also runs after sysupgrade, so a preserved /etc/config/ttyd is fixed.
+
+[ -f /etc/config/ttyd ] || exit 0
+uci -q get ttyd.@ttyd[0] >/dev/null 2>&1 || exit 0
+
+sec='@ttyd[0]'
+
+[ "$(uci -q get ttyd.$sec.command)" = "/bin/ash -l" ] || \
+	uci -q set "ttyd.$sec.command=/bin/ash -l"
+[ -n "$(uci -q get ttyd.$sec.port)" ] || \
+	uci -q set "ttyd.$sec.port=7681"
+[ -n "$(uci -q get ttyd.$sec.enable)" ] || \
+	uci -q set "ttyd.$sec.enable=1"
+case "$(uci -q get ttyd.$sec.interface)" in
+""|"@lan"|"br-lan")
+	uci -q set "ttyd.$sec.interface=0.0.0.0"
+	;;
+esac
+uci -q commit ttyd
+
+exit 0
