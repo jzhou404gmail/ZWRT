@@ -940,7 +940,10 @@ apply_config() {
 		uci set network.zte_iptv_br='device'
 		uci set network.zte_iptv_br.name='br-iptv'
 		uci set network.zte_iptv_br.type='bridge'
-		uci set network.zte_iptv_br.igmp_snooping='1'
+		# Disable bridge IGMP snooping: zte-iptv-omcproxy needs the
+		# multicast stream delivered to the local bridge interface so it
+		# can install kernel MFC entries and forward it to br-lan.
+		uci set network.zte_iptv_br.igmp_snooping='0'
 		uci set network.zte_iptv_br.bridge_empty='1'
 		uci set network.zte_iptv_br.ipv6='0'
 		# Only set MAC on br-iptv when router itself runs DHCP on br-iptv; pure L2 bridge uses physical STB MAC
