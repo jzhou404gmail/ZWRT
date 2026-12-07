@@ -1305,11 +1305,20 @@ return view.extend({
 		var hasCustomL3Conflict = customL3Conflicts.length > 0;
 
 		var wanIpv6 = String(wan.ipv6 || '').trim();
-		var isDynamicWan6 = !!(wan.exists && wan.proto === 'pppoe' && !wan.wan6_bound && (!wanIpv6 || wanIpv6 === 'auto'));
-		var initPppoeIpv6 = isDynamicWan6
-			? 'auto'
-			: ((wan.wan6_bound || !wan.exists || (wan.proto === 'pppoe' && wanIpv6 === '1')) ? 'wan6' : 'off');
-		var initDhcpWan6 = wan.exists ? (!!wan.wan6_bound || isDynamicWan6) : true;
+		// Prefer the visible static wan6 interface by default.  Dynamic
+		// wan_6 only appears as a transient netifd interface and leaves
+		// LuCI without a WAN6 entry to edit.  An explicit ipv6=auto is
+		// still honoured for users who want the dynamic client.
+		var initPppoeIpv6;
+		if (!wan.exists || wan.wan6_bound)
+			initPppoeIpv6 = 'wan6';
+		else if (wanIpv6 === '0')
+			initPppoeIpv6 = 'off';
+		else if (wanIpv6 === 'auto')
+			initPppoeIpv6 = 'auto';
+		else
+			initPppoeIpv6 = 'wan6';
+		var initDhcpWan6 = wan.exists ? (!!wan.wan6_bound || !wan.wan6_exists) : true;
 
 		var draft = {
 			proto: (wan.proto === 'dhcp' || wan.proto === 'pppoe') ? wan.proto : 'pppoe',
