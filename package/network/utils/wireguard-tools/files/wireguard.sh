@@ -43,7 +43,7 @@ ensure_key_is_generated() {
 proto_wireguard_setup() {
 	local config="$1"
 
-	local private_key listen_port mtu fwmark addresses ip6prefix nohostroute tunlink
+	local private_key listen_port mtu fwmark addresses ip6prefix nohostroute tunlink err
 	ensure_key_is_generated "${config}"
 
 	config_load network
@@ -56,8 +56,20 @@ proto_wireguard_setup() {
 	config_get nohostroute "${config}" "nohostroute"
 	config_get tunlink "${config}" "tunlink"
 
-	# Add the link only if it didn't already exist
-	ip -br link show "${config}" >/dev/null 2>&1 || ip link add dev "${config}" type wireguard
+	# kmod-wireguard is shipped as an on-demand module.  Relying on the
+	# kernel's request_module() fallback means a missing/broken modprobe
+	# leaves a silent failure here, so load it explicitly and report any
+	# error through syslog instead of failing without a trace.
+	if ! ip -br link show "${config}" >/dev/null 2>&1; then
+		modprobe wireguard 2>/dev/null
+
+		err="$(ip link add dev "${config}" type wireguard 2>&1)"
+		if [ $? -ne 0 ]; then
+			logger -t wireguard "failed to create ${config}: ${err:-unknown error}"
+			proto_setup_failed "${config}"
+			exit 1
+		fi
+	fi
 
 	[ -n "${mtu}" ] && ip link set mtu "${mtu}" dev "${config}"
 
@@ -117,11 +129,11 @@ proto_wireguard_setup() {
 	wg_config="${wg_config}${peer_config}"
 
 	# Apply configuration directly using wg syncconf via stdin
-	printf "%b" "$wg_config" | ${WG} syncconf "${config}" /dev/stdin
+	err="$(printf "%b" "$wg_config" | ${WG} syncconf "${config}" /dev/stdin 2>&1)"
 	local WG_RETURN=$?
 
 	if [ ${WG_RETURN} -ne 0 ]; then
-		echo "Could not sync WireGuard configuration"
+		logger -t wireguard "failed to apply configuration to ${config}: ${err:-unknown error}"
 		sleep 5
 		proto_setup_failed "${config}"
 		exit 1
