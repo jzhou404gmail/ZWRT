@@ -45,6 +45,11 @@ IP_ALLOW = re.compile(
     r"114\.114\.114\.114|119\.29\.29\.29|"
     r"202\.106\.46\.151|202\.106\.195\.68|1\.37\.1\.2|7\.6\.7\.3|"
     r"1\.7\.12\.2|1\.2\.3\.4|11\.2\.9\.2|57\.3\.2\.1|"
+    # Gecoos AC/AP vendor-documented fixed addresses (AC 6.7.8.0/24, AP 6.6.6.6)
+    r"6\.7\.8\.\d{1,3}|6\.6\.6\.6|"
+    # ASN.1 object identifiers quoted in the lucky2lumen.py comments
+    # (commonName 2.5.4.3, subjectAltName 2.5.29.17), not IPv4 addresses
+    r"2\.5\.4\.3|2\.5\.29\.17|"
     # special-use / documentation ranges, never a subscriber address
     r"169\.254\.|17\.0\.0\.0|198\.1[89]\.|22[4-9]\.|23[0-9]\.|"
     r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|"
