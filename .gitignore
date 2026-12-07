@@ -61,3 +61,16 @@ git-src
 # python bytecode from local guard runs
 __pycache__/
 *.pyc
+
+# local device config backups (contain credentials)
+/.device-backup/
+
+# local analysis scratch: unpacked rootfs/images (carry live device configs),
+# firmware reverse-engineering worktrees and PR-gate scratch copies
+/.ana/
+/.pr-worktree/
+/.re-work/
+
+# gecoosac runtime TLS material: the self-signed "KeyManager Test Root" keypair
+# is generated on first start and must never be published
+/package/luci-app-gecoosac/root/etc/gecoosac/tls/
