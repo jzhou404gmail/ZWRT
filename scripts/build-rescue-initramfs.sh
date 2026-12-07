@@ -4,9 +4,14 @@
 # Why: the normal build uses the full .config, so every device gets a ~49 MB
 # initramfs.itb that carries luci/passwall/python/... which the flasher never
 # needs.  This script temporarily swaps in a trimmed config (same kernel and
-# kmods, big userland packages removed), builds the initramfs for every
-# enabled device, archives the .itb files, restores the real .config and turns
-# CONFIG_TARGET_ROOTFS_INITRAMFS back off so ordinary builds stay fast.
+# kmods, big userland packages removed, luci core kept), builds the initramfs
+# for every enabled device, archives the .itb files, restores the real .config
+# and turns CONFIG_TARGET_ROOTFS_INITRAMFS back off so ordinary builds stay
+# fast.
+#
+# Because that build also emits SLIM sysupgrade images, the script moves them
+# to 固件备份/initramfs/slim/ and rebuilds the full release images at the end.
+# Set NO_REBUILD=1 to skip that rebuild (bin/ then has no sysupgrade image).
 #
 # Usage:  ./scripts/build-rescue-initramfs.sh
 # Output: 固件备份/initramfs/*.itb   (one per device, reusable forever)
@@ -34,8 +39,11 @@ path = '.config'
 lines = open(path).read().split('\n')
 
 # Packages that are only useful on the installed system, never in a flasher.
+# NOTE: keep the LuCI core and its Lua runtime.  Dropping *all* luci packages
+# leaves luci-base without luci-lua-runtime ("module 'luci.ucodebridge' not
+# found") and any accidentally flashed slim sysupgrade has a dead web UI.
 DROP_PREFIX = (
-    'CONFIG_PACKAGE_luci', 'CONFIG_PACKAGE_luci-', 'CONFIG_PACKAGE_luci_',
+    'CONFIG_PACKAGE_luci-app-',
     'CONFIG_PACKAGE_passwall', 'CONFIG_PACKAGE_ssr', 'CONFIG_PACKAGE_xray',
     'CONFIG_PACKAGE_v2ray', 'CONFIG_PACKAGE_sing-box', 'CONFIG_PACKAGE_mihomo',
     'CONFIG_PACKAGE_openclash', 'CONFIG_PACKAGE_clash',
@@ -93,6 +101,19 @@ for f in bin/targets/zte/zx279133/*-initramfs.itb; do
 done
 [ "$count" -gt 0 ] || echo "WARNING: no initramfs.itb produced"
 
+# The build above used the trimmed config, so every sysupgrade.bin in bin/ is a
+# SLIM image: no luci-app-*, no passwall/python/...  Move them out of bin/ so
+# nobody flashes one by accident (they are kept under $ARCHIVE/slim for study).
+SLIM="$ARCHIVE/slim"
+mkdir -p "$SLIM"
+moved=0
+for f in bin/targets/zte/zx279133/*-squashfs-sysupgrade.bin; do
+    [ -f "$f" ] || continue
+    mv -f "$f" "$SLIM/$(basename "$f" .bin)-slim.bin"
+    moved=$((moved + 1))
+done
+[ "$moved" -eq 0 ] || echo "== moved $moved slim sysupgrade image(s) to $SLIM/"
+
 # ---------------------------------------------------------------------------
 # 4) Restore the real config and stop building initramfs on every release.
 # ---------------------------------------------------------------------------
@@ -103,3 +124,21 @@ rm -f .config.main
 
 echo "== done: $count image(s) in $ARCHIVE"
 echo "== main .config restored, CONFIG_TARGET_ROOTFS_INITRAMFS is now off"
+
+# ---------------------------------------------------------------------------
+# 5) Rebuild the real (full) release images, otherwise bin/ would keep the slim
+#    sysupgrade that was just moved away.  Skip with NO_REBUILD=1 if you really
+#    only want the rescue initramfs.
+# ---------------------------------------------------------------------------
+if [ "${NO_REBUILD:-0}" = "1" ]; then
+    echo "== NO_REBUILD=1: bin/ has no sysupgrade image, run 'make -j\$(nproc)' before flashing"
+    exit 0
+fi
+
+echo "== rebuilding full release images (rootfs only, kernel unchanged) ..."
+make -j"$(nproc)" || {
+    echo "ERROR: full release rebuild failed; bin/ has NO sysupgrade image."
+    echo "       Fix the build error and run: make -j\$(nproc)"
+    exit 1
+}
+echo "== done: full release images in bin/targets/zte/zx279133/"
