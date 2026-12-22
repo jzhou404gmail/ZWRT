@@ -47,3 +47,17 @@ define Device/zx279131-onu
   DEVICE_VENDOR := ZTE
   DEVICE_PACKAGES := $(ZX279131_ONU_COMMON_PACKAGES)
 endef
+
+# Persistent NAND/UBI layout: kernel + squashfs rootfs + rootfs_data live in
+# the board's 201.5 MiB kernel2 dynamic UBI partition.  The stock bootrom,
+# u-boot and kernel1 partitions stay read-only for recovery.
+define Device/zx279131-onu-ubi
+  $(Device/zx279131-onu)
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_IN_UBI := 1
+  IMAGES := sysupgrade.bin factory-ubi.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  IMAGE/factory-ubi.bin := append-ubi
+  DEVICE_PACKAGES += mtd ubi-utils nand-utils block-mount
+endef
