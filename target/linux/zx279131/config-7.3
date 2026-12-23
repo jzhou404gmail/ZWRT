@@ -73,7 +73,7 @@ CONFIG_CC_OPT_INLINE_MEMSET="-finline-stringops=memset"
 # CONFIG_CHARGER_MAX8971 is not set
 # CONFIG_CHARGER_RT9756 is not set
 CONFIG_CLONE_BACKWARDS=y
-CONFIG_CMDLINE="earlycon console=ttyAMA0,115200n8 rootfstype=squashfs ro rootwait clk_ignore_unused"
+CONFIG_CMDLINE="earlycon console=ttyAMA0,115200n8 ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=squashfs ro rootwait clk_ignore_unused"
 CONFIG_CMDLINE_FORCE=y
 CONFIG_CMDLINE_LOG_WRAP_IDEAL_LEN=1021
 CONFIG_COMMON_CLK=y

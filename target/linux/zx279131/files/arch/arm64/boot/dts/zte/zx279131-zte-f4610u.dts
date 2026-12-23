@@ -3,7 +3,9 @@
  * Device Tree for ZTE ZXHN F4610U (ZX279131, 10G-EPON, 256 MiB SPI-NAND,
  * 4x GbE, dual PCIe MT7916D Wi-Fi 6, USB 3.0 + USB 2.0, GN28L97 BOSA).
  *
- * All MTD partitions remain read-only during initial initramfs bring-up.
+ * The stock bootrom/u-boot/kernel1 partitions remain read-only.  The
+ * 201.5 MiB kernel2 area is a dynamic UBI volume carrying the FIT kernel,
+ * squashfs rootfs and rootfs_data overlay for persistent boot.
  */
 
 /dts-v1/;
@@ -134,7 +136,7 @@
 			partition@3680000 {
 				label = "kernel2";
 				reg = <0x03680000 0x0c980000>;
-				read-only;
+				compatible = "linux,ubi";
 			};
 		};
 	};

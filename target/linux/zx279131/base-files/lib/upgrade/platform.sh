@@ -13,7 +13,14 @@
 
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=1
-RAMFS_COPY_BIN='flash_erase nandwrite'
+RAMFS_COPY_BIN='nandwrite nanddump flash_erase sha256sum head ubiattach ubidetach ubiformat ubimkvol ubirmvol ubirsvol ubiupdatevol ubiblock'
+
+# F4610U persistent layout: kernel, squashfs rootfs and rootfs_data live in
+# the kernel2 UBI volume.  T60G keeps its kernel0 vendor-slot upgrade path.
+CI_UBIPART="kernel2"
+CI_KERNPART="kernel"
+CI_ROOTPART="rootfs"
+CI_SKIP_KERNEL_MTD=1
 
 t60g_le32() {
 	set -- $(dd if="$1" bs=4 skip="$2" count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "0x%02x "')
@@ -122,6 +129,14 @@ platform_check_image() {
 	ruijie,t60g)
 		t60g_check_image "$1"
 		;;
+	zte,f4610u)
+		[ "$#" -gt 1 ] && return 1
+		[ -n "$(find_mtd_index "$CI_UBIPART")" ] || {
+			echo "sysupgrade: $CI_UBIPART partition not found" >&2
+			return 1
+		}
+		return 0
+		;;
 	*)
 		echo "Unsupported ZX279131 board for sysupgrade: $board" >&2
 		return 1
@@ -175,6 +190,9 @@ platform_do_upgrade() {
 			fi
 		fi
 		sync
+		;;
+	zte,f4610u)
+		nand_do_upgrade "$1"
 		;;
 	*)
 		echo "Unsupported ZX279131 board for sysupgrade: $board" >&2
