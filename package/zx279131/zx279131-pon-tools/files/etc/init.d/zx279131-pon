@@ -6,6 +6,51 @@ START=19
 STOP=91
 
 CALIB_FLAG="/tmp/.zx279131-pon-calib-ok"
+
+is_f4610u() {
+	[ -r /sys/firmware/devicetree/base/compatible ] || return 1
+	tr '\0' '\n' < /sys/firmware/devicetree/base/compatible 2>/dev/null |
+		grep -qx 'zte,f4610u'
+}
+
+bob_path_for_mode() {
+	case "$1" in
+	10gepon_asym|10gepon|epon-10g-1g)
+		printf '%s\n' /etc/pon-bob/BOB_GN28L96_EPON_ZX279131_187.bin
+		;;
+	xgpon)
+		printf '%s\n' /etc/pon-bob/BOB_GN28L96_GPON_ZX279131_187.bin
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
+load_bob() {
+	local mode="$1" bus="$2" auto="$3" bob
+
+	[ "$auto" = "1" ] || return 0
+	bob=$(bob_path_for_mode "$mode") || {
+		logger -t zx279131-pon "no F4610U BOSA BOB for PON mode $mode"
+		return 0
+	}
+	[ -x /usr/sbin/zx279131-bob-load ] || {
+		logger -t zx279131-pon "zx279131-bob-load is missing"
+		return 1
+	}
+	[ -r "$bob" ] || {
+		logger -t zx279131-pon "F4610U BOSA BOB not found: $bob"
+		return 1
+	}
+	if /usr/sbin/zx279131-bob-load "$bob" --bus "$bus" >/tmp/zx279131-bob.log 2>&1; then
+		touch "$CALIB_FLAG"
+		logger -t zx279131-pon "F4610U BOSA BOB loaded: $bob"
+	else
+		logger -t zx279131-pon "F4610U BOSA BOB load failed: $bob ($(tail -n 1 /tmp/zx279131-bob.log 2>/dev/null))"
+		return 1
+	fi
+}
 OMCI_PID="/tmp/.zx279131-pon-omci.pid"
 
 omci_loader_stop() {
@@ -128,19 +173,29 @@ load_omci() {
 }
 
 start() {
-	local enabled sn regid autopoll bosa auto_calibrate calib_settle i2c_bus ko
+	local enabled sn regid autopoll bosa auto_calibrate calib_settle i2c_bus ko mode pon_mac
 
 	config_load pon
 	config_get_bool enabled main enabled 1
 	[ "$enabled" = "1" ] || return 0
 	config_get sn main serial_number ''
 	config_get regid main registration_id ''
+	config_get mode main mode 'xgpon'
 	[ -n "$regid" ] || config_get regid main loid ''
 	config_get_bool autopoll main autopoll 1
 	config_get_bool bosa main bosa 1
 	config_get_bool auto_calibrate main auto_calibrate 1
 	config_get calib_settle main calib_settle 5
 	config_get i2c_bus main i2c_bus 0
+
+	pon_mac=""
+	if [ -r /lib/functions/zte-paramtag.sh ]; then
+		. /lib/functions.sh
+		[ -r /lib/functions/system.sh ] && . /lib/functions/system.sh
+		. /lib/functions/zte-paramtag.sh
+		pon_mac=$(zte_paramtag_read_tag 0180 2>/dev/null)
+	fi
+	[ -n "$pon_mac" ] || pon_mac=$(uci -q get network.wan.macaddr 2>/dev/null)
 
 	[ -d /sys/kernel/debug ] && \
 		! grep -q ' /sys/kernel/debug ' /proc/mounts && \
@@ -151,15 +206,19 @@ start() {
 		[ -e "/dev/i2c-${i2c_bus}" ] || mknod "/dev/i2c-${i2c_bus}" c 89 "$i2c_bus" 2>/dev/null
 
 		rm -f "$CALIB_FLAG"
-		if [ "$auto_calibrate" = "1" ] && [ -x /usr/sbin/gn28l95-cal ] && [ -d /etc/pon-calib ]; then
-			if /usr/sbin/gn28l95-cal loadbq /etc/pon-calib >/dev/null 2>&1; then
-				touch "$CALIB_FLAG"
-				case "$calib_settle" in
-					''|*[!0-9]*) calib_settle=5 ;;
-				esac
-				[ "$calib_settle" -gt 0 ] && sleep "$calib_settle"
-			else
-				logger -t zx279131-pon "gn28l95-cal loadbq failed"
+		# Preserve the T60G/F7610 gn28l95-cal path; F4610U uses the
+		# GN28L97 BOB loader below, after its driver has powered the BOSA.
+		if ! is_f4610u; then
+			if [ "$auto_calibrate" = "1" ] && [ -x /usr/sbin/gn28l95-cal ] && [ -d /etc/pon-calib ]; then
+				if /usr/sbin/gn28l95-cal loadbq /etc/pon-calib >/dev/null 2>&1; then
+					touch "$CALIB_FLAG"
+					case "$calib_settle" in
+						''|*[!0-9]*) calib_settle=5 ;;
+					esac
+					[ "$calib_settle" -gt 0 ] && sleep "$calib_settle"
+				else
+					logger -t zx279131-pon "gn28l95-cal loadbq failed"
+				fi
 			fi
 		fi
 
@@ -169,13 +228,20 @@ start() {
 			return 1
 		fi
 
-		set -- autopoll="$autopoll" bosa="$bosa"
+		set -- autopoll="$autopoll" bosa="$bosa" mode="$mode"
 		[ -n "$sn" ] && set -- "$@" sn="$sn"
 		[ -n "$regid" ] && set -- "$@" regid="$regid"
+		[ -n "$pon_mac" ] && set -- "$@" mac="$pon_mac"
 		insmod "$ko" "$@" || {
 			logger -t zx279131-pon "insmod failed"
 			return 1
 		}
+	fi
+
+	# F4610U uses the GN28L97 EPON/XG-PON BOB image.  Gate this on the
+	# DT compatible so T60G/F7610 keep their gn28l95-cal/omci1 path.
+	if is_f4610u; then
+		load_bob "$mode" "$i2c_bus" "$auto_calibrate" || true
 	fi
 	load_omci
 	return 0

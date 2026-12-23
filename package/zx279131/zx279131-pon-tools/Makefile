@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zx279131-pon-tools
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -14,7 +14,6 @@ define Package/zx279131-pon-tools
   SUBMENU:=ZTE ZX279131
   TITLE:=ZTE ZX279131 PON service and CLI management tools
   DEPENDS:=@TARGET_zx279131 +kmod-zx279131-pon
-  PKGARCH:=all
 endef
 
 define Package/zx279131-pon-tools/description
@@ -26,7 +25,17 @@ define Package/zx279131-pon-tools/conffiles
 /etc/config/pon
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
 define Build/Compile
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		-I$(TOPDIR)/package/zte/zte-pon-tools/src \
+		-I$(STAGING_DIR)/usr/include \
+		-o $(PKG_BUILD_DIR)/zx279131-bob-load \
+		$(CURDIR)/src/zx279131-bob-load.c \
+		$(TOPDIR)/package/zte/zte-pon-tools/src/pon_calib_bin.c
 endef
 
 define Package/zx279131-pon-tools/install
@@ -35,6 +44,7 @@ define Package/zx279131-pon-tools/install
 	$(INSTALL_BIN) ./files/etc/init.d/zx279131-pon $(1)/etc/init.d/zx279131-pon
 	$(INSTALL_BIN) ./files/etc/uci-defaults/97-zx279131-pon-enable $(1)/etc/uci-defaults/97-zx279131-pon-enable
 	$(INSTALL_BIN) ./files/etc/uci-defaults/98-zx279131-f4610u-mode $(1)/etc/uci-defaults/98-zx279131-f4610u-mode
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zx279131-bob-load $(1)/usr/sbin/zx279131-bob-load
 	$(INSTALL_DATA) ./files/etc/pon-bob/BOB_GN28L96_EPON_ZX279131_187.bin $(1)/etc/pon-bob/BOB_GN28L96_EPON_ZX279131_187.bin
 	$(INSTALL_DATA) ./files/etc/pon-bob/BOB_GN28L96_GPON_ZX279131_187.bin $(1)/etc/pon-bob/BOB_GN28L96_GPON_ZX279131_187.bin
 	$(INSTALL_BIN) ./files/usr/sbin/zx279131-pon-mgr $(1)/usr/sbin/zx279131-pon-mgr

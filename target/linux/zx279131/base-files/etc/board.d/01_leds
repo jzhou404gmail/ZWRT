@@ -3,6 +3,12 @@
 
 . /lib/functions/uci-defaults.sh
 
+is_f4610u() {
+	[ -r /sys/firmware/devicetree/base/compatible ] || return 1
+	tr '\0' '\n' < /sys/firmware/devicetree/base/compatible 2>/dev/null |
+		grep -qx 'zte,f4610u'
+}
+
 has_pon() {
 	local node status
 	[ -e /sys/class/net/pon0 ] && return 0
@@ -22,8 +28,12 @@ for led_path in /sys/class/leds/*; do
 	led="${led_path##*/}"
 	case "$led" in
 	*:wan)
-		has_pon && \
-			ucidef_set_led_netdev "wan" "WAN" "$led" "pon0" "link tx rx"
+		# F4610U's WAN LED is driven by the PON driver's pon0-online
+		# trigger; keep the T60G/other PON netdev mapping unchanged.
+		if ! is_f4610u; then
+			has_pon && \
+				ucidef_set_led_netdev "wan" "WAN" "$led" "pon0" "link tx rx"
+		fi
 		;;
 	*:wlan)
 		[ -d /sys/class/ieee80211/phy0 ] && \
