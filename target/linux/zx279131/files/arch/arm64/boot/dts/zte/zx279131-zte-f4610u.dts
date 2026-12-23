@@ -45,6 +45,21 @@
 };
 
 /*
+ * The MT7916 main function (0001:01:00.0, 14c3:7906) failed probe with
+ * "eeprom load fail, use default bin" because the common F7610 node did not
+ * name the firmware file.  zte-wlan-caldata extracts the per-unit 4 KiB
+ * calibration from the read-only wlan partition in preinit and links it to
+ * this path; the mt76 eeprom-file patch loads it before the fallback.
+ */
+&pcie1 {
+	pcie@0,0 {
+		wifi@0,0 {
+			mediatek,eeprom-file = "mediatek/mt7916_eeprom.bin";
+		};
+	};
+};
+
+/*
  * The ZX279133 watchdog reset-route register does not latch on the
  * ZX279131, so keep this watchdog disabled until 131 reset routing is
  * implemented.
