@@ -24,7 +24,7 @@
  # The following drivers are for devices that use the generic ACPI
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279131.c
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,266 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * PCIe host controller driver for ZTE ZX279131 SoC
@@ -103,17 +103,31 @@
 +static void zx279131_enable_cci(struct zx279131_pcie *zp)
 +{
 +	unsigned long flags;
++	bool need_wait = false;
 +	int i;
 +
 +	spin_lock_irqsave(&zx279131_pcie_lock, flags);
-+	if (zx279131_cci_done) {
-+		spin_unlock_irqrestore(&zx279131_pcie_lock, flags);
-+		return;
++	if (!zx279131_cci_done) {
++		writel(0x3, zp->cci + ZX_CCI_S3_SNOOP);
++		zx279131_cci_done = true;
++		need_wait = true;
 +	}
-+	zx279131_cci_done = true;
-+	writel(readl(zp->cci + ZX_CCI_S3_SNOOP) | 0x3,
-+	       zp->cci + ZX_CCI_S3_SNOOP);
 +	spin_unlock_irqrestore(&zx279131_pcie_lock, flags);
++
++	if (!need_wait)
++		return;
++
++	/*
++	 * F4610U PCIe power/clock setup: the vendor boot chain leaves these
++	 * sysctrl bits at 0x20.  Without them the Wi-Fi endpoints are not
++	 * enumerated at all.  Kept from the validated F4610U bring-up.
++	 */
++	writel(0x20, zp->sysctrl + 0x58);
++	writel(0x20, zp->sysctrl + 0x5c);
++	writel(0x20, zp->sysctrl + 0x60);
++	writel(0x20, zp->sysctrl + 0x64);
++	writel(0x20, zp->sysctrl + 0x70);
++	writel(0x20, zp->sysctrl + 0x74);
 +
 +	for (i = 0; i < 1000; i++) {
 +		if (!(readl(zp->cci + ZX_CCI_STATUS) & BIT(0)))
