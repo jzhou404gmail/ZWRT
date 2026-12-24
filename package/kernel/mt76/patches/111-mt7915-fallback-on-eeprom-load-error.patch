@@ -1,0 +1,28 @@
+From: ZWRT <zwrt@local>
+Subject: [PATCH] wifi: mt7915: fall back to the default EEPROM on any load error
+
+The mediatek,eeprom-file path can fail with -ENOENT or -EIO when the
+per-unit calibration has not been staged yet (for example, while
+/lib/firmware is still on the read-only squashfs before the overlay is
+mounted).  The existing fallback only handled -EINVAL, so such a failure
+propagated out of mt7915_eeprom_init() and the whole PCIe WiFi probe
+failed, leaving no radios at all.  Fall back to the built-in default
+EEPROM for every load error so the driver at least registers the PHYs;
+the calibration is still used whenever the file is available.
+
+diff --git a/mt7915/eeprom.c b/mt7915/eeprom.c
+--- a/mt7915/eeprom.c
++++ b/mt7915/eeprom.c
+@@ -269,10 +269,8 @@ int mt7915_eeprom_init(struct mt7915_dev *dev)
+ 
+ 	ret = mt7915_eeprom_load(dev);
+ 	if (ret < 0) {
+-		if (ret != -EINVAL)
+-			return ret;
+-
+-		dev_warn(dev->mt76.dev, "eeprom load fail, use default bin\n");
++		dev_warn(dev->mt76.dev,
++			 "eeprom load failed (%d), use default bin\n", ret);
+ 		ret = mt7915_eeprom_load_default(dev);
+ 		if (ret)
+ 			return ret;
