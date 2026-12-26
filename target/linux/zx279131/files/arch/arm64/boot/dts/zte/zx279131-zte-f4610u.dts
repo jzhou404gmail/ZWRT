@@ -30,6 +30,14 @@
  * ZX279131, so keep this watchdog disabled until 131 reset routing is
  * implemented.
  */
+&pcie1 {
+	pcie@0,0 {
+		wifi@0,0 {
+			mediatek,eeprom-file = "mediatek/mt7916_eeprom.bin";
+		};
+	};
+};
+
 &watchdog0 {
 	status = "disabled";
 };
